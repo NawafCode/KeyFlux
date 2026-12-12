@@ -1,77 +1,149 @@
 package com.keyflux
 
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.content.res.TypedArray
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.XposedHelpers.findAndHookMethod
+import java.util.concurrent.ConcurrentHashMap
 
+// AMOLED mode: hand back black instead of Gboard's dark surfaces and system
+// colours.
+//
+// getColor runs on nearly every frame, so the decision per resource id is
+// cached (NO_OVERRIDE = leave it) and the resource name is looked up once per
+// id instead of once per call.
 object ThemeHooker {
+
+    private const val NO_OVERRIDE = Int.MIN_VALUE
+
+    // Keyed by (resource id, original color) so theme switches never serve stale
+    // decisions for a reused resource id.
+    private val colorCache = ConcurrentHashMap<Long, Int>()
+
+    // separate cache: the same id is also read as a state list
+    private val stateListCache = ConcurrentHashMap<Long, Boolean>()
+
+    @Suppress("DiscouragedPrivateApi")
+    private val cslColorsField: java.lang.reflect.Field? by lazy {
+        runCatching {
+            ColorStateList::class.java.getDeclaredField("mColors").apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    @Suppress("DiscouragedPrivateApi")
+    private val cslStatesField: java.lang.reflect.Field? by lazy {
+        runCatching {
+            ColorStateList::class.java.getDeclaredField("mStateSpecs").apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    private fun cacheKey(id: Int, value: Int): Long =
+        (id.toLong() shl 32) or (value.toLong() and 0xFFFFFFFFL)
+
+    private class Read(
+        val className: String,
+        val method: String,
+        val fromTypedArray: Boolean,
+        val params: Array<Class<*>>,
+        val minSdk: Int = 21
+    ) {
+        val stateList get() = method == "getColorStateList"
+        val tag get() = "$className#$method/${params.size}"
+    }
+
+    private val int = Int::class.javaPrimitiveType!!
+
+    private val reads = listOf(
+        Read("android.content.res.Resources", "getColor", false, arrayOf<Class<*>>(int)),
+        Read("android.content.res.Resources", "getColor", false, arrayOf<Class<*>>(int, Resources.Theme::class.java), 23),
+        Read("android.content.res.TypedArray", "getColor", true, arrayOf<Class<*>>(int, int)),
+        Read("android.content.res.Resources", "getColorStateList", false, arrayOf<Class<*>>(int)),
+        Read("android.content.res.Resources", "getColorStateList", false, arrayOf<Class<*>>(int, Resources.Theme::class.java), 23),
+        Read("android.content.res.TypedArray", "getColorStateList", true, arrayOf<Class<*>>(int))
+    )
+
+    private fun isNight(res: Resources): Boolean =
+        (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun decide(plugin: PluginEntry, res: Resources, id: Int, color: Int): Int? {
+        val key = cacheKey(id, color)
+        val cached = colorCache[key]
+        if (cached != null) return if (cached == NO_OVERRIDE) null else cached
+        return plugin.overrideColor(res, id, color).also { colorCache[key] = it ?: NO_OVERRIDE }
+    }
+
+    // A resource read as a state list (selector): rebuild it with the same
+    // states and rewritten colours, or null when nothing changed.
+    private fun rewriteStateList(plugin: PluginEntry, res: Resources, id: Int, csl: ColorStateList): ColorStateList? {
+        val colorsField = cslColorsField ?: return null
+        val statesField = cslStatesField ?: return null
+        try {
+            val colors = colorsField.get(csl) as? IntArray ?: return null
+            val states = statesField.get(csl) as? Array<IntArray> ?: return null
+            if (colors.isEmpty() || states.size != colors.size) return null
+
+            val key = cacheKey(id, colors.contentHashCode())
+            if (stateListCache[key] == false) return null
+
+            val rewritten = colors.copyOf()
+            var changed = false
+            for (i in colors.indices) {
+                val replaced = decide(plugin, res, id, colors[i]) ?: continue
+                rewritten[i] = replaced
+                changed = true
+            }
+            if (!changed) {
+                stateListCache[key] = false
+                return null
+            }
+            return ColorStateList(states, rewritten)
+        } catch (t: Throwable) {
+            plugin.log("state list rewrite skipped for $id: ${t.message}")
+            return null
+        }
+    }
+
+    private fun apply(plugin: PluginEntry, read: Read, param: XC_MethodHook.MethodHookParam) {
+        if (!plugin.prefs.enableAmoled) return
+
+        val res: Resources
+        val id: Int
+        if (read.fromTypedArray) {
+            val array = param.thisObject as? TypedArray ?: return
+            id = array.getResourceId(param.args[0] as Int, 0)
+            if (id == 0) return
+            res = array.resources ?: return
+        } else {
+            res = param.thisObject as? Resources ?: return
+            id = param.args[0] as Int
+        }
+        if (!isNight(res)) return
+
+        if (read.stateList) {
+            val csl = param.result as? ColorStateList ?: return
+            rewriteStateList(plugin, res, id, csl)?.let { param.result = it }
+        } else {
+            val original = param.result as? Int ?: return
+            decide(plugin, res, id, original)?.let { param.result = it }
+        }
+    }
+
     fun hook(plugin: PluginEntry, classLoader: ClassLoader) {
-        plugin.apply {
-            tryHook("Resources#getColor(Int)") {
-                val m = XposedHelpers.findMethodExact(
-                    "android.content.res.Resources",
-                    classLoader,
-                    "getColor",
-                    Int::class.javaPrimitiveType
-                )
-                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+        for (read in reads) {
+            // a missing method here is normal on old platforms, not a failure
+            if (android.os.Build.VERSION.SDK_INT < read.minSdk) continue
+            plugin.tryHook(read.tag) {
+                val method = XposedHelpers.findMethodExact(read.className, classLoader, read.method, *read.params)
+                XposedBridge.hookMethod(method, object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!enableAmoled) return
-                        val res = param.thisObject as? Resources ?: return
-                        val isDarkMode = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                        if (!isDarkMode) return
-                        val id = param.args[0] as Int
-                        val result = param.result as Int
-                        overrideColor(res, id, result)?.let { param.result = it }
-                    }
-                })
-            }
-
-            tryHook("Resources#getColor(Int, Theme)") {
-                val m = XposedHelpers.findMethodExact(
-                    "android.content.res.Resources",
-                    classLoader,
-                    "getColor",
-                    Int::class.javaPrimitiveType,
-                    Resources.Theme::class.java
-                )
-                XposedBridge.hookMethod(m, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!enableAmoled) return
-                        val res = param.thisObject as? Resources ?: return
-                        val isDarkMode = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                        if (!isDarkMode) return
-                        val id = param.args[0] as Int
-                        val result = param.result as Int
-                        overrideColor(res, id, result)?.let { param.result = it }
-                    }
-                })
-            }
-
-            tryHook("TypedArray#getColor(Int, Int)") {
-                val m = XposedHelpers.findMethodExact(
-                    "android.content.res.TypedArray",
-                    classLoader,
-                    "getColor",
-                    Int::class.javaPrimitiveType,
-                    Int::class.javaPrimitiveType
-                )
-                XposedBridge.hookMethod(m, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (!enableAmoled) return
-                        val typedArray = param.thisObject as? TypedArray ?: return
-                        val index = param.args[0] as Int
-                        val result = param.result as Int
-                        val colorId = typedArray.getResourceId(index, 0)
-                        if (colorId != 0) {
-                            val res = typedArray.resources ?: return
-                            val isDarkMode = (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                            if (!isDarkMode) return
-                            overrideColor(res, colorId, result)?.let { param.result = it }
+                        // a throw here breaks resource loading, swallowing is intended
+                        try {
+                            apply(plugin, read, param)
+                        } catch (t: Throwable) {
+                            // same
                         }
                     }
                 })

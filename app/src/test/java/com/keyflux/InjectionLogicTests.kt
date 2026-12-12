@@ -3,108 +3,31 @@ package com.keyflux
 import org.junit.Assert.*
 import org.junit.Test
 
-/**
- * Integration tests for PluginEntry injection logic.
- * Tests shouldInjectSettings, isAlreadyInjected, and injected preference key lists.
- */
+/* when to inject + the injected key lists */
 class InjectionLogicTests {
 
-    // --- shouldInjectSettings tests ---
+    /* injection decision */
 
-    @Test fun `should inject into SettingsActivity fragment`() {
-        assertTrue(PluginEntry.shouldInjectSettings(
-            "com.google.android.inputmethod.latin.SettingsActivity",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
-    }
-
-    @Test fun `should inject into PreferenceHeaderFragment`() {
-        assertTrue(PluginEntry.shouldInjectSettings(
-            "com.google.android.inputmethod.latin.PreferenceHeaderFragment",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
-    }
-
-    @Test fun `should inject into Header fragment`() {
-        assertTrue(PluginEntry.shouldInjectSettings(
-            "com.google.android.libraries.inputmethod.preferencewidgets.Header",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
-    }
-
-    @Test fun `should inject when has main settings marker (languages key found)`() {
-        assertTrue(PluginEntry.shouldInjectSettings(
-            "SomeUnknownFragment",
-            hasMainSettingsMarker = true,
-            alreadyInjected = false
-        ))
+    // The markers are the only signal now: the real activity is
+    // com.google.android.apps.inputmethod.latin.preference.SettingsActivity, and
+    // the old keyword list matched a class name that does not exist.
+    @Test fun `main screen with the language marker is injected`() {
+        assertTrue(PluginEntry.shouldInjectSettings(hasMainSettingsMarker = true, alreadyInjected = false))
     }
 
     @Test fun `should NOT inject when already injected`() {
-        assertFalse(PluginEntry.shouldInjectSettings(
-            "com.google.android.inputmethod.latin.SettingsActivity",
-            hasMainSettingsMarker = false,
-            alreadyInjected = true
-        ))
+        assertFalse(PluginEntry.shouldInjectSettings(hasMainSettingsMarker = true, alreadyInjected = true))
     }
 
-    @Test fun `should NOT inject into unrelated fragment`() {
-        assertFalse(PluginEntry.shouldInjectSettings(
-            "com.google.android.inputmethod.latin.AboutFragment",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
+    @Test fun `should NOT inject into a screen without the marker`() {
+        assertFalse(PluginEntry.shouldInjectSettings(hasMainSettingsMarker = false, alreadyInjected = false))
     }
 
-    @Test fun `should NOT inject into empty class name`() {
-        assertFalse(PluginEntry.shouldInjectSettings(
-            "",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
+    @Test fun `should NOT inject when marker and already injected are both true`() {
+        assertFalse(PluginEntry.shouldInjectSettings(hasMainSettingsMarker = true, alreadyInjected = true))
     }
 
-    @Test fun `should NOT inject when both marker and already injected`() {
-        assertFalse(PluginEntry.shouldInjectSettings(
-            "com.google.android.inputmethod.latin.SettingsActivity",
-            hasMainSettingsMarker = true,
-            alreadyInjected = true
-        ))
-    }
-
-    @Test fun `should inject into fragment with Header in class name even if not main`() {
-        assertTrue(PluginEntry.shouldInjectSettings(
-            "com.example.SomeHeaderFragment",
-            hasMainSettingsMarker = false,
-            alreadyInjected = false
-        ))
-    }
-
-    // --- isAlreadyInjected tests ---
-
-    @Test fun `isAlreadyInjected returns true when keyflux_enable_multilingual exists`() {
-        val prefs = mapOf("keyflux_enable_multilingual" to true)
-        assertTrue(PluginEntry.isAlreadyInjected(prefs))
-    }
-
-    @Test fun `isAlreadyInjected returns false for empty prefs`() {
-        assertFalse(PluginEntry.isAlreadyInjected(emptyMap()))
-    }
-
-    @Test fun `isAlreadyInjected returns false when only other keyflux keys exist`() {
-        val prefs = mapOf("keyflux_enable_ai" to true, "keyflux_clip_size" to 10)
-        assertFalse(PluginEntry.isAlreadyInjected(prefs))
-    }
-
-    @Test fun `isAlreadyInjected returns false for old non-prefixed key`() {
-        val prefs = mapOf("enable_multilingual" to true)
-        assertFalse(PluginEntry.isAlreadyInjected(prefs))
-    }
-
-    // --- INJECTED_SWITCH_KEYS completeness ---
+    /* keys */
 
     @Test fun `all switch keys have keyflux prefix`() {
         for (key in PluginEntry.INJECTED_SWITCH_KEYS) {
@@ -136,52 +59,16 @@ class InjectionLogicTests {
         assertEquals("Should have no duplicate keys across all injected lists", allKeys.size, allKeys.toSet().size)
     }
 
-    // --- Combined scenario tests ---
-
-    @Test fun `fresh SettingsActivity should be injected`() {
-        val fragmentName = "com.google.android.inputmethod.latin.SettingsActivity"
-        val prefs = mapOf<String, Any>() // empty prefs = fresh install
-        val alreadyInjected = PluginEntry.isAlreadyInjected(prefs)
-        val shouldInject = PluginEntry.shouldInjectSettings(fragmentName, false, alreadyInjected)
-        assertTrue("Fresh SettingsActivity should be injected", shouldInject)
-    }
-
-    @Test fun `SettingsActivity with multilingual key already set should NOT be re-injected`() {
-        val fragmentName = "com.google.android.inputmethod.latin.SettingsActivity"
-        val prefs = mapOf("keyflux_enable_multilingual" to true)
-        val alreadyInjected = PluginEntry.isAlreadyInjected(prefs)
-        val shouldInject = PluginEntry.shouldInjectSettings(fragmentName, false, alreadyInjected)
-        assertFalse("Already injected SettingsActivity should not be re-injected", shouldInject)
-    }
-
-    @Test fun `About fragment without markers should NOT be injected`() {
-        val fragmentName = "com.google.android.inputmethod.latin.AboutFragment"
-        val prefs = mapOf<String, Any>()
-        val alreadyInjected = PluginEntry.isAlreadyInjected(prefs)
-        val shouldInject = PluginEntry.shouldInjectSettings(fragmentName, false, alreadyInjected)
-        assertFalse("About fragment should not be injected", shouldInject)
-    }
-
-    @Test fun `unknown fragment with language marker should be injected`() {
-        val fragmentName = "com.example.UnknownFragment"
-        val prefs = mapOf<String, Any>()
-        val alreadyInjected = PluginEntry.isAlreadyInjected(prefs)
-        val shouldInject = PluginEntry.shouldInjectSettings(fragmentName, true, alreadyInjected)
-        assertTrue("Unknown fragment with language marker should be injected", shouldInject)
-    }
-
-    // --- Preference key completeness ---
-
-    @Test fun `all 12 switch preferences are covered`() {
-        assertEquals("Should have exactly 12 switch preferences", 12, PluginEntry.INJECTED_SWITCH_KEYS.size)
+    @Test fun `all 18 switch preferences are covered`() {
+        assertEquals("Should have exactly 18 switch preferences", 18, PluginEntry.INJECTED_SWITCH_KEYS.size)
     }
 
     @Test fun `all 2 input preferences are covered`() {
         assertEquals("Should have exactly 2 input preferences", 2, PluginEntry.INJECTED_INPUT_KEYS.size)
     }
 
-    @Test fun `all 5 experimental preferences are covered`() {
-        assertEquals("Should have exactly 5 experimental preferences", 5, PluginEntry.INJECTED_EXPERIMENTAL_KEYS.size)
+    @Test fun `all 4 experimental preferences are covered`() {
+        assertEquals("Should have exactly 4 experimental preferences", 4, PluginEntry.INJECTED_EXPERIMENTAL_KEYS.size)
     }
 
     @Test fun `force stop button is in bottom keys`() {
@@ -219,7 +106,6 @@ class InjectionLogicTests {
         val expectedExperimental = listOf(
             "keyflux_enable_inline_suggestions",
             "keyflux_enable_proactive_emoji",
-            "keyflux_enable_clipboard_chips",
             "keyflux_enable_tflite_engine",
             "keyflux_enable_fast_access"
         )

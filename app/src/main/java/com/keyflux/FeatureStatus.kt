@@ -1,0 +1,163 @@
+package com.keyflux
+
+// Per-toggle account of why a row is or is not doing anything, from the same
+// signals the injector uses: failed hooks, the build profile, and the dex scan.
+//
+// Kept separate from SettingsInjector so the screen and the status report
+// cannot disagree about what "works" means.
+internal object FeatureStatus {
+
+    enum class State {
+        ON,         // hooked, every flag this build has is overridden
+        PARTIAL,    // hooked, some flags of this build are gone
+        OFF,        // hooked but the toggle is off
+        MISSING,    // every flag of this feature is gone from this build
+        NO_HOOK     // the hooker that backs it failed
+    }
+
+    // One line of the status report: what the user would read in Gboard settings.
+    data class Item(
+        val toggle: String,
+        val title: String,
+        val state: State,
+        val present: List<String>,
+        val absent: List<String>,
+        val note: String?,
+        // set when the feature works but less than the title suggests
+        val caveat: String? = null
+    )
+
+    // Hooks a row depends on. An empty set means the flag table alone decides.
+    private val dependentHooks: Map<String, Set<String>> = mapOf(
+        "keyflux_clip_days" to setOf("ClipboardHooker", "ContentResolver#query"),
+        "keyflux_clip_size" to setOf("ClipboardHooker", "ContentResolver#query"),
+        "keyflux_secure_clipboard" to setOf("ClipboardManager#getPrimaryClip"),
+        "keyflux_enable_amoled" to setOf("ThemeHooker"),
+        "keyflux_enable_date_macro" to setOf("InputConnection"),
+        "keyflux_enable_macros" to setOf("InputConnection"),
+        "keyflux_paste_sanitize" to setOf("InputConnection"),
+        "keyflux_enable_undo" to setOf("InputConnection"),
+        "keyflux_airplane_mode" to setOf(
+            "AirplaneMode",
+            "NetworkBlocker",
+            "AirplaneMode#URL.openConnection",
+            "AirplaneMode#Socket.connect"
+        ),
+        "keyflux_block_telemetry" to setOf("TelemetryHooker")
+    )
+
+    // Rows whose hook is real but whose reach or side effects need explaining.
+    // Secure clipboard covers this process only; Disable Personalized Learning
+    // sets IME_FLAG_NO_PERSONALIZED_LEARNING, which makes Gboard disable voice
+    // typing on affected fields.
+    private val limitedReach: Map<String, String> = mapOf(
+        "keyflux_secure_clipboard" to "status_note_keyboard_only",
+        "keyflux_force_incognito" to "status_note_incognito_voice"
+    )
+
+    private fun flagsFor(toggle: String): List<String> = when (toggle) {
+        "keyflux_enable_privacy" -> FlagCatalog.privacyTrueFlags + FlagCatalog.privacyFalseFlags
+        else -> FlagCatalog.featureFlags[toggle].orEmpty()
+    }
+
+    // The strings table is keyed without the keyflux_ prefix; callers pass a
+    // raw key here, so the prefix is stripped before a lookup.
+    fun reachNote(key: String, text: (String) -> String): String? =
+        limitedReach[key]?.let { text(it.removePrefix("keyflux_")) }
+
+    // Localization key explaining why a row should be disabled in settings, or
+    // null when the row is usable. Shared by SettingsInjector and FeatureStatus.
+    fun unavailableReasonKey(
+        toggle: String,
+        failedHooks: Set<String>,
+        unavailable: Set<String>,
+        versionCode: Long
+    ): String? {
+        val retention = toggle == "keyflux_clip_days" || toggle == "keyflux_clip_size"
+        val flags = flagsFor(toggle)
+        return when {
+            retention && dependentHooks[toggle].orEmpty().any { it in failedHooks } ->
+                "feature_unavailable_clipboard"
+            toggle == "keyflux_secure_clipboard" && "ClipboardManager#getPrimaryClip" in failedHooks ->
+                "feature_unavailable_clipboard"
+            toggle == "keyflux_enable_amoled" && "ThemeHooker" in failedHooks ->
+                "feature_unavailable_theme"
+            flags.isNotEmpty() && ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) ->
+                "feature_unavailable_flags"
+            flags.isNotEmpty() && !VersionCatalog.toggleAvailable(toggle, versionCode) ->
+                "feature_unavailable_version"
+            flags.isNotEmpty() && flags.all { it in unavailable } ->
+                "feature_unavailable_version"
+            dependentHooks[toggle].orEmpty().any { it in failedHooks } ->
+                "state_nohook"
+            else -> null
+        }
+    }
+
+    // Toggles whose flags all come from the catalog and whose hook is either
+    // FlagCatalog's absence scan or the per-feature hook above.
+    fun stateOf(
+        toggle: String,
+        enabled: Boolean,
+        failedHooks: Set<String>,
+        unavailable: Set<String>,
+        versionCode: Long
+    ): State {
+        val flags = flagsFor(toggle)
+        if (flags.isNotEmpty()) {
+            if ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) return State.NO_HOOK
+            if (!VersionCatalog.toggleAvailable(toggle, versionCode)) return State.MISSING
+        }
+        if (dependentHooks[toggle].orEmpty().any { it in failedHooks }) return State.NO_HOOK
+        if (!enabled) return State.OFF
+        if (flags.isNotEmpty() && flags.all { it in unavailable }) return State.MISSING
+        // A build profile that has already lost some of the flags is enough to
+        // call it partial, even before the scan finishes.
+        val gone = VersionCatalog.absentFlags(toggle, versionCode)
+        if (gone.isNotEmpty() || flags.any { it in unavailable }) return State.PARTIAL
+        return State.ON
+    }
+
+    // Every row KeyFlux can show, in spec order, plus the hookless rows that
+    // still carry a reason (retention numbers, macros).
+    fun items(
+        prefs: Map<String, Any>,
+        failedHooks: Set<String>,
+        unavailable: Set<String>,
+        versionCode: Long,
+        title: (String) -> String
+    ): List<Item> {
+        val toggleSpecs = PreferenceSpecs.items.filterIsInstance<PreferenceSpecs.Toggle>() +
+            PreferenceSpecs.experimentalToggles
+        val defaults = toggleSpecs.associate { it.key to it.default }
+        val toggles = toggleSpecs.map { it.key }
+        val extra = PreferenceSpecs.items.filterIsInstance<PreferenceSpecs.Number>().map { it.key }
+        val numberKeys = extra.toSet()
+
+        return (toggles + extra).map { key ->
+            // Number settings (retention days/size) apply their defaults whenever hooked.
+            val enabled = if (key in numberKeys) true else (prefs[key] as? Boolean ?: defaults[key] ?: false)
+            val flags = flagsFor(key)
+            // Only a known build can say which of its flags are gone; on an
+            // unlisted build the scan is the only source (see VersionCatalog).
+            val absent = VersionCatalog.absentFlags(key, versionCode)
+            Item(
+                toggle = key,
+                title = title(key),
+                state = stateOf(key, enabled, failedHooks, unavailable, versionCode),
+                present = flags - absent.toSet(),
+                absent = absent,
+                // Only the profile's own names: a scan hit may be a transitive
+                // name shared with another feature, so it is not shown here.
+                note = if (absent.isEmpty()) null else "missing: " + absent.joinToString(", "),
+                caveat = reachNote(key) { Localization.getString(it) }
+            )
+        }
+    }
+
+    // Sections the report groups rows under, in the order they appear on screen.
+    fun sectionOf(toggle: String): String =
+        PreferenceSpecs.items.firstOrNull { it.key == toggle }?.section
+            ?: PreferenceSpecs.experimentalToggles.firstOrNull { it.key == toggle }?.section
+            ?: "help"
+}

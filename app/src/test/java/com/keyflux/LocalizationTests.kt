@@ -1,19 +1,23 @@
 package com.keyflux
 
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
-/**
- * Unit tests for Localization.getString().
- * Verifies language resolution, fallback to English, and unknown key handling.
- */
+/* lookup: locale, English fallback, unknown key */
 class LocalizationTests {
 
-    // --- English (default) ---
+    @Before
+    fun setUp() {
+        // Pin the locale so tests are deterministic regardless of host machine locale.
+        Locale.setDefault(Locale.ENGLISH)
+    }
 
     @Test
     fun `English key returns English string`() {
-        assertEquals("KeyFlux Settings", Localization.getString("category_title"))
+        // Prefix-less lookup must resolve the keyflux_-prefixed entry.
+        assertEquals("Smart Typing Features", Localization.getString("enable_ai_title"))
     }
 
     @Test
@@ -31,8 +35,6 @@ class LocalizationTests {
         assertEquals("days", Localization.getString("days"))
     }
 
-    // --- Fallback for unknown keys ---
-
     @Test
     fun `unknown key returns the key itself`() {
         assertEquals("nonexistent_key", Localization.getString("nonexistent_key"))
@@ -43,10 +45,27 @@ class LocalizationTests {
         assertEquals("random_thing", Localization.getString("random_thing"))
     }
 
-    // --- All supported languages have essential keys ---
+    @Test
+    fun `feature unavailable version message exists in English and Arabic`() {
+        val en = Localization.translations["en"]!!["feature_unavailable_version"]
+        val ar = Localization.translations["ar"]!!["feature_unavailable_version"]
+        assertNotNull("English version-unavailable message should exist", en)
+        assertNotNull("Arabic version-unavailable message should exist", ar)
+        assertTrue(en!!.isNotBlank())
+        assertTrue(ar!!.isNotBlank())
+    }
+
+    @Test
+    fun `incognito toggle reflects disable personalized learning semantics`() {
+        assertEquals("Disable Personalized Learning", Localization.getString("force_incognito_title"))
+        val ar = Localization.translations["ar"]!!["force_incognito_title"]
+        assertEquals("تعطيل التعلم الشخصي", ar)
+    }
+
+    /* language coverage */
 
     private val essentialKeys = listOf(
-        "category_title", "enable_ai_title", "enable_grammar_title",
+        "enable_ai_title", "enable_grammar_title",
         "enable_multilingual_title", "enable_floating_title",
         "enable_emoji_kitchen_title", "enable_access_point_title",
         "enable_amoled_title", "metered_downloads_title",
@@ -78,12 +97,10 @@ class LocalizationTests {
             "settings_header_experimental_title",
             "enable_inline_suggestions_title",
             "enable_proactive_emoji_title",
-            "enable_clipboard_chips_title",
             "enable_tflite_engine_title",
             "enable_fast_access_title"
         )
-        // These keys only exist in English and Arabic
-        for (lang in listOf("en", "ar")) {
+        for (lang in supportedLanguages) {
             val translations = Localization.translations[lang]
             for (key in experimentalKeys) {
                 val value = translations!![key] ?: translations["keyflux_$key"]
@@ -95,7 +112,34 @@ class LocalizationTests {
         }
     }
 
-    // --- Localization strings are non-empty ---
+    @Test
+    fun `all languages have compatibility and error message keys`() {
+        val messageKeys = listOf(
+            "invalid_number",
+            "warning_failed_hooks_title",
+            "warning_failed_hooks_summary",
+            "feature_unavailable_clipboard",
+            "feature_unavailable_flags",
+            "feature_unavailable_theme",
+            "feature_unavailable_version",
+            "enable_date_macro_title",
+            "enable_date_macro_summary"
+        )
+        for (lang in supportedLanguages) {
+            val translations = Localization.translations[lang]
+            for (key in messageKeys) {
+                val value = translations!![key] ?: translations["keyflux_$key"]
+                assertNotNull(
+                    "Language '$lang' should have key '$key' or 'keyflux_$key'",
+                    value
+                )
+                assertTrue(
+                    "Language '$lang' key '$key' should not be blank",
+                    value!!.isNotBlank()
+                )
+            }
+        }
+    }
 
     @Test
     fun `all English strings are non-empty`() {
@@ -116,6 +160,24 @@ class LocalizationTests {
                 "Arabic string for '$key' should not be blank",
                 value.isNotBlank()
             )
+        }
+    }
+
+    @Test
+    fun `non-English languages translate status, update, macro, and profile strings`() {
+        val en = Localization.translations["en"]!!
+        val mustTranslate = listOf(
+            "status_title", "state_on", "state_off", "update_title", "update_latest",
+            "update_airplane", "macro_manager_title", "macro_add", "profile_pick_app",
+            "status_note_incognito_voice"
+        )
+        for ((lang, map) in Localization.translations) {
+            if (lang == "en") continue
+            for (key in mustTranslate) {
+                val value = map[key]
+                assertNotNull("[$lang] missing $key", value)
+                assertNotEquals("[$lang] $key should be translated, not copied from English", en[key], value)
+            }
         }
     }
 }

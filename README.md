@@ -2,103 +2,99 @@
 
 KeyFlux is an LSPosed/Xposed module for customizing Google Keyboard (Gboard).
 
-It focuses on exposing selected hidden or experimental Gboard options, improving clipboard behavior, and integrating additional settings into Gboard's native settings interface when supported by the installed Gboard version.
+It exposes selected hidden or experimental Gboard feature flags, expands clipboard history and retention, adds privacy and typing tools, and injects its settings into the keyboard's own settings screen.
 
 ## Features
 
-* **Hidden Gboard Flags**
+* **Feature Flags**
+  * Toggles for selected Gboard flags: Smart Compose / inline suggestions, grammar checker, multilingual typing, floating & split keyboard, Emoji Kitchen, proactive Emoji Kitchen, access-point redesign, metered downloads, TFLite engine, and the fast-access bar.
+  * On first load of each Gboard build, KeyFlux runs one DexKit scan (cached per Gboard and module version) to verify flag presence; toggles whose flags are gone from that build are hidden or shown as unavailable.
 
-  * Exposes selected internal Gboard flags through configurable settings.
-  * Availability may depend on the installed Gboard version.
+* **Privacy & Offline**
+  * **Disable personalized learning** — sets `IME_FLAG_NO_PERSONALIZED_LEARNING` on input fields so Gboard does not learn from or store what you type in them. Because Gboard disables microphone voice dictation when this flag is set, prefer Per-App Profiles if you use voice typing.
+  * **Privacy & analytics flags** — forces telemetry and training-cache flags off and privacy flags on.
+  * **Block telemetry (Clearcut)** — drops Gboard's Clearcut logging calls at runtime before they leave the process.
+  * **Airplane mode** — blocks outbound `URL`, `Socket`, `SocketChannel`, and Cronet (`newUrlRequestBuilder` / `newBidirectionalStreamBuilder` / `openConnection`) traffic inside the keyboard process while leaving loopback open. Voice typing requires on-device models.
 
-* **Experimental Features**
+* **Clipboard & Paste**
+  * Configurable history size (1–1000) and retention period (enter `0` days for forever).
+  * **Clipboard protection** — blocks passwords, card-like numbers, and OTP-like text from being read or stored inside the keyboard process (including `SemClipboardManager` on Samsung ROMs).
+  * **Paste sanitizer** — strips tracking parameters (`utm_*`, `fbclid`, `gclid`, etc.), shortens Amazon links to `/dp/ASIN`, and collapses extra whitespace while preserving multiline indentation.
 
-  * Optional toggles for selected experimental Gboard capabilities.
-  * Some features may depend on Google server-side configuration, Gboard version, device ROM, or Android version.
+* **Typing & Productivity**
+  * **Text macros** — expands built-in `;dt`, `;dtt`, `;time`, `;clip`, `.date`, and custom `;name` macros managed from the built-in Macro Manager dialog.
+  * **Undo / Redo** — type `;undo` or `;redo` followed by a space to revert or replay recent commits and deletes.
+  * **Per-app profiles** — override live KeyFlux behaviors (incognito, clipboard protection, paste sanitizer, macros, undo/redo, `.date`) and Gboard flags per app, with a picker for the last focused app, already-profiled apps, or all installed apps.
 
-* **Clipboard Enhancements**
+* **AMOLED theme**
+  * Deepens known dark surface colors (including `ColorStateList` selectors) and system colors to pure black while dark mode is active. Matching uses color values rather than resource names, so it survives obfuscated builds.
 
-  * Adds configurable clipboard history retention options.
-  * Supports longer retention behavior where compatible.
-  * Designed not to log clipboard contents or copied sensitive text.
+* **Settings & Diagnostics**
+  * Injects KeyFlux settings under a dedicated `KeyFlux` header in Gboard settings.
+  * **Feature status report** — lists every feature with the actual runtime state (works, works partially, off, missing in this build, or broken hook) plus reach caveats.
+  * **Supported versions & update check** — shows measured Gboard builds and checks the latest GitHub release of `NawafCode/KeyFlux` (cached for six hours; skipped when Airplane Mode is enabled).
 
-* **Gboard Settings Integration**
+## What KeyFlux does NOT do
 
-  * Injects KeyFlux options into supported Gboard settings screens.
-  * Attempts to match Gboard's native layout style where possible.
-
-* **Compatibility Fallbacks**
-
-  * Uses a safer initialization path with fallback hook handling.
-  * Prevents duplicate initialization within the same process.
+* It does **not** include an AI assistant (`/ai` was removed).
+* It does **not** encrypt preferences. Values are stored as plain text in the module's SharedPreferences inside the keyboard context; legacy obfuscated values from pre-1.1.0 builds are migrated automatically.
+* Clipboard protection covers the keyboard process only — other apps reading the system clipboard directly are outside the keyboard's process.
+* It does **not** force a real Gboard incognito session; "Disable personalized learning" applies `IME_FLAG_NO_PERSONALIZED_LEARNING`.
 
 ## Compatibility
 
-Compatibility may vary depending on Android version, ROM, Gboard version, and hook framework.
+Compatibility varies by Android version, ROM, keyboard version, and hook framework.
 
-### Tested / Targeted
+| Component | Notes |
+|---|---|
+| Target app | Google Gboard (`com.google.android.inputmethod.latin`) |
+| Hook frameworks | [Vector](https://github.com/NawafCode/Vector) recommended; LSPosed-compatible frameworks may work with varying behavior |
+| Architecture | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
+| Android versions | 5.1 (API 22) and newer; LSPosed itself needs 8.1+ |
+| Gboard versions | Measured on `18.8.3.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
-* **Target app:** Google Gboard
-* **Hook frameworks:**
-
-  * [Vector](https://github.com/NawafCode/Vector) recommended
-  * LSPosed-compatible frameworks may work, but behavior can vary
-* **Architecture:**
-
-  * `arm64-v8a`
-  * `x86_64`
-
-### Notes
-
-* Some hidden or experimental Gboard flags may not exist in every Gboard version.
-* Some features may be controlled remotely by Google and may not activate even if the local flag is enabled.
-* Samsung One UI and heavily modified ROMs may require additional fallback handling.
+* Some Gboard flags are controlled remotely by Google and may not activate even when forced locally.
+* On Samsung ROMs running Gboard, Samsung clipboard reads (`SemClipboardManager`) are hooked alongside the AOSP manager; other OEM clipboard forks are not covered.
 
 ## Installation
 
 1. Install an LSPosed-compatible hook framework on a rooted device.
 2. Download the latest KeyFlux APK from the Releases page.
 3. Install the APK.
-4. Enable the KeyFlux module in your hook framework manager.
-5. Select **Gboard** as the module scope.
+4. Enable KeyFlux in your hook framework manager.
+5. Select **Gboard** in the module scope.
 6. Force stop Gboard.
-7. Open Gboard settings and configure KeyFlux options.
+7. Open Gboard settings and configure the **KeyFlux** section.
 
 ## Build Instructions
 
-To build the project locally:
-
 ```bash
-./gradlew assembleDebug
+./gradlew test          # unit tests
+./gradlew lintDebug     # Android lint
+./gradlew assembleDebug # debug APK
 ```
 
-For release builds:
+Release builds are signed from environment variables and fall back to the debug keystore when none are set:
 
 ```bash
+export KEYFLUX_KEYSTORE=/path/to/keystore.jks
+export KEYFLUX_KEYSTORE_PASS=...
+export KEYFLUX_KEY_ALIAS=...
+export KEYFLUX_KEY_PASS=...
 ./gradlew assembleRelease
 ```
 
 ## Privacy
 
-KeyFlux is designed not to log clipboard contents or copied sensitive text.
-
-If you find logs that expose sensitive data, please open an issue with the log context after removing private information.
+KeyFlux does not log clipboard contents, macro expansions, or sensitive text, and its APK declares no `INTERNET` permission. The only network call is the cached GitHub release check run inside the keyboard settings screen (and skipped when Airplane Mode is enabled).
 
 ## Troubleshooting
 
-If KeyFlux does not load correctly:
-
-1. Make sure Gboard is selected in the module scope.
-2. Force stop Gboard after enabling the module.
-3. Reboot the device if needed.
-4. Check LSPosed/Vector logs.
-5. Open an issue and include:
-
-   * Android version
-   * ROM / device model
-   * Gboard version
-   * KeyFlux version
-   * Relevant LSPosed/Vector logs
+1. Make sure the keyboard is selected in the module scope.
+2. Force stop the keyboard after enabling KeyFlux or changing flag toggles.
+3. Check the **Feature status on this build** row inside KeyFlux settings to see which hooks or flags are active.
+4. Enable **Log Switch** and check LSPosed/Vector logs if something fails.
+5. Open an issue with your Android version, device/ROM, keyboard version, KeyFlux version, and relevant logs.
 
 ## License
 

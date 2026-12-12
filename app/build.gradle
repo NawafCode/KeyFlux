@@ -11,18 +11,24 @@ android {
 
     defaultConfig {
         applicationId "com.keyflux"
-        minSdk 24
-        targetSdk 37
-        versionCode 7
-        versionName "1.0.4-diagnostic"
+        minSdk 22
+        targetSdk 36
+        versionCode 9
+        versionName "1.1.1"
     }
 
     buildFeatures {
         buildConfig = true
     }
 
-    lintOptions {
+    lint {
         disable 'ExpiredTargetSdkVersion'
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {
@@ -32,7 +38,23 @@ android {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig signingConfigs.debug
+            // Release signing from environment (CI/local):
+            //   KEYFLUX_KEYSTORE      - keystore file path
+            //   KEYFLUX_KEYSTORE_PASS - keystore password
+            //   KEYFLUX_KEY_ALIAS     - key alias
+            //   KEYFLUX_KEY_PASS      - key password
+            // Falls back to the debug keystore when no env vars are provided
+            // (e.g. local development builds).
+            if (System.getenv("KEYFLUX_KEYSTORE") != null) {
+                signingConfig signingConfigs.create("release") {
+                    storeFile file(System.getenv("KEYFLUX_KEYSTORE"))
+                    storePassword System.getenv("KEYFLUX_KEYSTORE_PASS")
+                    keyAlias System.getenv("KEYFLUX_KEY_ALIAS")
+                    keyPassword System.getenv("KEYFLUX_KEY_PASS")
+                }
+            } else {
+                signingConfig signingConfigs.debug
+            }
         }
     }
 
@@ -63,13 +85,10 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.core:core-ktx:1.7.0'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.6.4'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3'
     compileOnly files('libs/api-82.jar')
-    compileOnly 'io.github.libxposed:api:101.0.1'
     implementation 'org.luckypray:dexkit:2.2.0'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation files('libs/api-82.jar')
-    testImplementation 'io.github.libxposed:api:101.0.1'
 }

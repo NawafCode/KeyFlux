@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- NonUniqueDexKitData: matcher queries deliberately return every matching
+         candidate (e.g. ReadConfig probes, Clearcut dispatchers, Cronet engine
+         subclasses) and the caller picks or hooks all valid hits. -->
+    <issue id="NonUniqueDexKitData" severity="ignore" />
+</lint>

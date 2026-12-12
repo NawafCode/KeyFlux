@@ -2,29 +2,67 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.1.1] - 2026-12-12
 
 ### Added
-- **Experimental & AI Features Section**: Added a new settings category in Gboard containing 5 new toggles.
-  - **Inline Suggestions**: Toggle `enable_inline_suggestions_on_decoder_side`.
-  - **Proactive Emoji Kitchen**: Toggle `enable_proactive_emoji_kitchen` and `enable_expression_moment`.
-  - **Clipboard Action Chips**: Toggle `enable_clipboard_action_chips`, `enable_clipboard_entity_extraction`, and `enable_copy_to_reply`.
-  - **TFLite Neural Engine**: Toggle `enable_nwp_tflite_engine` and `enable_emoji_predictor_tflite_engine`.
-  - **Fast Access Bar**: Toggle `enable_fast_access_bar`, `keyboard_redesign_google_sans`, and `keyboard_redesign_forbid_key_shadows`.
-- **Localization**: Added full translation support for AR, EN, FA, UR, ES, FR, DE, RU, and TR for the new experimental settings.
+- **Custom macro manager**: add and delete custom `;name` text shortcuts in settings.
+- **Cronet & NIO airplane mode**: blocks `CronetEngine` and `SocketChannelImpl#connect` in addition to `URL` and `Socket`.
+- **Upgraded per-app profiles**: live per-app toggles (`force_incognito`, `secure_clipboard`, `paste_sanitize`, `enable_macros`, `enable_undo`, `enable_date_macro`) plus app picker.
+- **Settings headers & voice-typing warning**: groups rows under `KeyFlux` and `AI & Experimental Features` headers and warns that "Disable Personalized Learning" disables Gboard voice typing.
 
 ### Changed
-- **Performance**: Integrated Kotlin Coroutines for heavy background operations. `DexKit` scanning is now executed on `Dispatchers.Default` preventing Main Thread blocks.
-- **Error Handling**: Implemented standardized error logging across all empty or silent `catch (t: Throwable)` blocks without exposing sensitive data.
-- **Flags Management**: Improved conditional mapping in `FlagsManager.kt` to allow conflict-free toggling of overlapping Gboard flags.
+- **Unified DexKit pass**: runs one cached scan per Gboard/module version instead of multiple concurrent bridges.
+- **Complete 9-language translations**: filled missing status, update, macro, and profile strings across all 9 languages.
+- **Removed Samsung Keyboard support**: KeyFlux now targets Google Gboard only (Samsung ROM `SemClipboardManager` support for Gboard stays).
 
 ### Fixed
-- **Privacy Leak**: Fixed an issue in `ClipboardHooker.kt` where sensitive clipboard data might be leaked to Logcat. Extended `isSensitiveText` patterns to prevent logging passwords, emails, and sensitive URLs even when debugging is enabled.
+- Gboard 18.8.3+ `ReadConfig` discovery (0-arg probe), Zygote main-looper crash, `setSummary` vs `setTitle` reflection, `;undo` / `;redo` space coalescing and redo direction, Gboard update cache invalidation, update-check main-thread dispatch, `hasPrimaryClip` blocking, status report accuracy, privacy log redaction, paste sanitizer multiline/case handling, AMOLED cache key, and `TelemetryHooker` void-dispatcher filtering.
+
+## [1.1.0] - 2026-12-11
+
+### Added
+- **Feature status row**: one row in Gboard settings lists every KeyFlux toggle with the state the injector actually reached (works, works partially, off, not in this build, broken by a failed hook), plus the flags the installed build no longer ships. The report and the disabled toggles read the same `FeatureStatus` code, so they cannot disagree.
+- **Supported versions row**: the Gboard builds KeyFlux was measured against, from the version table.
+- **Update check**: reads the latest release of `NawafCode/KeyFlux` (one request per six hours, cached) and opens that release page.
+- **Wider device support**: `minSdk` lowered to 22 (Android 5.1) and the declared Xposed version aligned to the 82 API the module compiles against, all four ABIs kept in the APK (`armeabi-v7a` and `x86` included), and API-gated hooks skipped instead of failing (theme-taking resource getters below API 23, `CancellationSignal` query overloads below API 26, device-protected storage below API 24).
+- **Samsung ROM clipboard support**: `SemClipboardManager#getClip`/`#hasClip` are hooked on Samsung devices running Gboard, where apps read through that service instead of the AOSP manager.
+- **Stable AOSP clipboard hooks** (`android.content.ClipboardManager#getPrimaryClip`, `#hasPrimaryClip`, `#getPrimaryClipDescription`). Sensitive clipboard reads are now blocked at the framework boundary, so passwords/OTPs never reach Gboard's clipboard history regardless of the installed Gboard version or of its internal `ClipboardContentProvider` layout.
+- **Stable `ContentResolver` fallback** (`query` 5/6-arg and `insert`): when Gboard's clipboard provider class cannot be discovered, retention limits and sensitive-clip blocking are applied through the AOSP resolver API on clipboard-looking URIs instead of silently disabling the feature.
+- **`ColorStateList` coverage for AMOLED** (`Resources#getColorStateList(int)`, `(int, Theme)` and `TypedArray#getColorStateList(int)`): dark surface colours are also deepened when Gboard reads them as state lists (selectors) rather than scalars.
+- **Paste sanitizer**: strips tracking parameters from pasted links, shortens Amazon links to `/dp/ASIN`, and collapses extra whitespace.
+- **Text macros**: `;dt`, `;dtt`, `;time` and `;clip` expansions alongside the existing `.date` shortcut.
+- **Undo/redo**: `;undo`/`;redo` replay the recent commits and deletes in a batch edit (stack capped at 50, `MAX_COMMIT=500`).
+- **Per-app profiles**: a profile manager (AlertDialog) stores per-app flag overrides that win over the global toggles; profiles are read from JSON at startup and tracked from `onStartInput`.
+- **Telemetry block**: no-ops the clearcut/telemetry calls discovered by DexKit (matched on the `...clearcut/BaseClearcutAdapter` source string).
+- **Airplane mode**: `URL.openConnection` and `Socket.connect` are blocked for the keyboard process (loopback excepted) so it stays offline.
+
+### Changed
+- Context acquisition now prefers the stable Xposed API `AndroidAppHelper.currentApplication()` and only falls back to the `attachBaseContext` argument.
+- Clipboard availability is reported per feature: sensitive-clip protection stays enabled when only the retention hooks failed (it is backed by the framework hook), instead of disabling every clipboard toggle.
+- **Shared specs list (`PreferenceSpecs`)**: the injector and the unit tests read the same list, instead of tests validating a separate copy.
+- **Performance**: AMOLED colour overrides are cached per resource id (they previously ran a resource-name lookup on every `Resources#getColor` call, i.e. per frame), and `moveSharedPreferencesFrom` runs once per preference file instead of on every read/write.
+- **Clipboard hooks**: the `query` hook now covers both the 5-argument and the `CancellationSignal` overload, and `isCurrentFieldSecure` is reset on `onFinishInput`.
+- **InputConnection proxy** now implements `equals`/`hashCode`/`toString` itself instead of forwarding them to the wrapped connection.
+- Integrated Kotlin Coroutines so DexKit scanning runs off the main thread, and standardized error logging across empty catch blocks.
+- Improved conditional flag mapping to allow conflict-free toggling of overlapping Gboard flags.
+- Removed unused `io.github.libxposed:api` dependency, unused preference getters and the dead `keyflux_category_title` string; aligned `targetSdk` with `compileSdk`, switched to the `lint { }` DSL and dropped the unnecessary Jetifier flag.
+
+### Fixed
+- **Duplicate settings entries**: `getPreferenceKey` matched `toString()` (the title) instead of the real key, so `findPreference` never recognised already-injected preferences and every settings load injected a second copy.
+- **Obfuscated getKey/setKey resolution**: the key getter/setter pair is now identified from real Gboard preferences instead of by guessing between `getKey`/`getFragment` and `setKey`/`setDependency`/`setFragment`. Anchors (and therefore section placement) and the already-injected check were silently failing on obfuscated builds, dumping every KeyFlux preference at the bottom of the screen.
+- **Title replaced by summary**: `setTitle(CharSequence)` and `setSummary(CharSequence)` share the same erased signature on Gboard's obfuscated androidx build, so both setters resolved to the same method and the summary overwrote the title. The real title/summary fields are now identified from the live screen and each setter is mapped to its field.
+- **`addPreference` could call `removePreference`**: both share `(Preference) -> boolean`, and the dynamic scan accepted whichever came first. It now verifies that the child count grew before accepting a candidate.
+- **`getPreferenceCount` could return `getOrder()`**: counts are now derived from `getPreference(0..n)` instead of an ambiguous zero-arg int getter.
+- **`setPreferenceChecked` could set the wrong flag**: framework switches such as `setVisible`/`setPersistent`/`setSelectable` share `(boolean) -> void`; they are now skipped.
+- **Crash safety**: the DexKit coroutine had no top-level `try/catch`, so an unexpected throwable would reach the default handler and kill Gboard. Also removed the 5-second `awaitTermination` that blocked app startup.
+- **Secure clipboard blocked ordinary clips**: only String columns of a clipboard insert are inspected now (the numeric timestamp matched the card-number rule), and Latin keywords match on word boundaries ("opinion", "author" no longer trigger). Bare Arabic words "كود"/"توثيق" were replaced by specific phrases.
+- **Thread safety**: the in-memory preference map is now a `ConcurrentHashMap`.
+- **Clipboard size/days validation**: history size must be 1–1000 and retention ≥ 0; invalid input is rejected with a message.
 
 ## [1.0.0] - 2026-06-15
 ### Added
 - Initial Release.
 - Clipboard History limitation bypass (keep forever or specific days).
-- Native Gboard settings injection (`PreferenceHooker`).
+- Native Gboard settings injection (`SettingsInjector`).
 - Dynamic layout injection using DexKit (`PluginEntry`).
 - Basic Flags overriding engine (`FlagsManager`).

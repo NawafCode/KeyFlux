@@ -3,39 +3,35 @@ package com.keyflux
 import org.junit.Assert.*
 import org.junit.Test
 
-/**
- * Integration tests for DexKit flag resolution via FlagsOverrideManager companion methods.
- * Tests flag name extraction from mock obfuscated Gboard objects and flag override evaluation.
- */
-class DexKitIntegrationTests {
+/* name extraction from obfuscated objects + override evaluation */
+class FlagOverrideBehaviorTests {
 
-    // --- Mock obfuscated Gboard flag objects ---
+    /* stand-ins for obfuscated Gboard flags */
 
-    /** Simulates Gboard's obfuscated flag with field "a" containing the flag name */
     private data class ObfuscatedFlag(val a: String)
 
-    /** Simulates a flag where the name is in a non-standard field */
     private class FlagWithCustomField {
-        val customName: String = "enable_smart_compose"
+        val customName: String = "enable_multilingual_typing"
     }
 
-    /** Simulates a deeply nested flag class */
     private open class BaseFlag
     private class NestedFlag : BaseFlag() {
         val flagName: String = "enable_grammar_checker"
     }
 
-    /** Object with no String fields at all */
     private class EmptyFlag
 
-    /** Object with multiple String fields - should return the first non-empty one */
+    private class NullAField {
+        @JvmField var a: String? = null
+    }
+
     private class MultiStringFlag {
         val alpha: String = ""
         val beta: String = "enable_emojify"
         val gamma: String = "should_not_be_reached"
     }
 
-    // --- extractFlagName tests ---
+    /* name extraction */
 
     @Test fun `extractFlagName from standard obfuscated object`() {
         val flag = ObfuscatedFlag("enable_ai_core_llm")
@@ -44,7 +40,7 @@ class DexKitIntegrationTests {
 
     @Test fun `extractFlagName from object with custom field`() {
         val flag = FlagWithCustomField()
-        assertEquals("enable_smart_compose", FlagsOverrideManager.extractFlagName(flag))
+        assertEquals("enable_multilingual_typing", FlagsOverrideManager.extractFlagName(flag))
     }
 
     @Test fun `extractFlagName from deeply nested class`() {
@@ -60,6 +56,10 @@ class DexKitIntegrationTests {
     @Test fun `extractFlagName returns null for object with no String fields`() {
         val flag = EmptyFlag()
         assertNull(FlagsOverrideManager.extractFlagName(flag))
+    }
+
+    @Test fun `extractFlagName returns null when field a is null and no other String field exists`() {
+        assertNull(FlagsOverrideManager.extractFlagName(NullAField()))
     }
 
     @Test fun `extractFlagName skips empty fields and finds first non-empty`() {
@@ -80,7 +80,7 @@ class DexKitIntegrationTests {
         assertEquals("enable_split_keyboard", FlagsOverrideManager.extractFlagName(flag))
     }
 
-    // --- evaluateFlagOverride comprehensive tests ---
+    /* override evaluation */
 
     @Test fun `unknown flag returns null (no override needed)`() {
         val prefs = mapOf<String, Any>()
@@ -91,23 +91,27 @@ class DexKitIntegrationTests {
         assertNull(FlagsOverrideManager.evaluateFlagOverride("", emptyMap()))
     }
 
-    // --- AI flags ---
-
     @Test fun `AI flags enabled returns true for all AI flags`() {
         val prefs = mapOf("keyflux_enable_ai" to true)
         val aiFlags = listOf(
-            "enable_ai_core_llm", "enable_ai_core_smart_reply",
+            "enable_ai_core_llm",
             "enable_emojify", "enable_emojify_settings_option",
-            "enable_smart_reply", "enable_smart_compose",
-            "enable_smart_compose_inline_suggestions", "enable_inline_suggestions",
-            "enable_inline_suggestions_on_all_apps", "enable_custom_sticker_tab",
-            "enable_custom_sticker_lol_fix", "enable_custom_sticker_naive_prompt_expander",
+            "enable_smart_reply",
+            "enable_inline_suggestions", "enable_custom_sticker_tab",
             "enable_sticker_predictions_while_typing", "enable_animated_emoji_content_suggestions",
             "show_animated_emoji_in_expression_moment"
         )
         for (flag in aiFlags) {
             assertEquals("Flag $flag should be overridden to true", true, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
         }
+    }
+
+    @Test fun `invented custom sticker lol fix flag is not in the catalog`() {
+        val prefs = mapOf("keyflux_enable_ai" to true)
+        // enable_custom_sticker_lol_fix was a fabricated flag name: it must not
+        // be overridden by any KeyFlux toggle.
+        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_custom_sticker_lol_fix", prefs))
+        assertFalse(FlagCatalog.allFlagNames().contains("enable_custom_sticker_lol_fix"))
     }
 
     @Test fun `AI language tag flags return wildcard string when enabled`() {
@@ -127,7 +131,6 @@ class DexKitIntegrationTests {
     @Test fun `AI flags disabled returns null`() {
         val prefs = mapOf("keyflux_enable_ai" to false)
         assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_ai_core_llm", prefs))
-        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_smart_compose", prefs))
     }
 
     // --- Grammar flags ---
@@ -157,10 +160,10 @@ class DexKitIntegrationTests {
         val disabledFlags = listOf(
             "always_log_speed_stats", "enable_logging_for_emoji_search_query",
             "enable_internal_speech_enhancement_pii_logging",
-            "enable_report_from_training_cache", "enable_chinese_training_cache",
+            "enable_report_from_training_cache",
             "enable_spell_checker_training_cache", "enable_training_cache_metrics_processors",
             "enable_conversation_id_in_training_cache", "enable_auto_correction_stats",
-            "enable_metric_counts_stats", "enable_spatial_stats",
+            "enable_spatial_stats",
             "enable_spell_checker_stats", "enable_typo_stats",
             "voice_donation_promo_banner", "voice_donation_confirm_banner"
         )
@@ -172,7 +175,7 @@ class DexKitIntegrationTests {
     @Test fun `Privacy flags enable disable_correction_storage`() {
         val prefs = mapOf("keyflux_enable_privacy" to true)
         val enabledFlags = listOf(
-            "disable_correction_storage", "disable_content_capture_for_input_view",
+            "disable_correction_storage",
             "deprecate_native_log_event"
         )
         for (flag in enabledFlags) {
@@ -180,19 +183,10 @@ class DexKitIntegrationTests {
         }
     }
 
-    // --- Clipboard chips ---
+    // --- Clipboard query refactoring ---
 
-    @Test fun `Clipboard chips disabled returns false for entity extraction`() {
-        val prefs = mapOf("keyflux_enable_clipboard_chips" to false)
-        assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_entity_extraction", prefs))
-        assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_query_refactoring", prefs))
-    }
-
-    @Test fun `Clipboard chips enabled returns true for action chips`() {
-        val prefs = mapOf("keyflux_enable_clipboard_chips" to true)
-        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_action_chips", prefs))
-        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_entity_extraction", prefs))
-        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_copy_to_reply", prefs))
+    @Test fun `clipboard query refactoring is forced off without a toggle`() {
+        assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_query_refactoring", emptyMap()))
     }
 
     // --- Language tags special handling ---
@@ -234,8 +228,6 @@ class DexKitIntegrationTests {
         val mlFlags = listOf(
             "enable_multilingual_typing", "enable_crank_for_first_supported_locale_in_multilingual",
             "enable_crank_for_primary_locale_in_multilingual",
-            "enable_more_candidates_view_for_multilingual",
-            "enable_auto_multi_lang_on_all_pixel_devices",
             "enable_speech_enhancement_for_multilang_users"
         )
         for (flag in mlFlags) {
@@ -252,8 +244,7 @@ class DexKitIntegrationTests {
             "enable_auto_float_keyboard_in_multi_window",
             "enable_auto_float_keyboard_in_freeform",
             "enable_split_keyboard_on_tablet_large",
-            "enable_dynamic_font_size_slider",
-            "enable_split_keyboard", "enable_tablet_split_keyboard",
+            "enable_split_keyboard",
             "enable_enter_exit_animation"
         )
         for (flag in floatFlags) {
@@ -261,14 +252,11 @@ class DexKitIntegrationTests {
         }
     }
 
-    // --- Emoji Kitchen flags ---
-
     @Test fun `Emoji Kitchen flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_emoji_kitchen" to true)
         val emojiFlags = listOf(
             "enable_emoji_kitchen_browse", "enable_emoji_kitchen_browse_entry_point_v2",
             "enable_emoji_kitchen_for_zero_state_emojis", "enable_embedded_photo_picker",
-            "enable_emoji_search_v2", "enable_emoji_recommendations",
             "enable_play_emoji_kitchen_mix_animation"
         )
         for (flag in emojiFlags) {
@@ -276,28 +264,21 @@ class DexKitIntegrationTests {
         }
     }
 
-    // --- Access point / theme flags ---
-
     @Test fun `Access point flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_access_point" to true)
         val apFlags = listOf(
             "enable_access_points_menu_redesign", "enable_access_point_keyboard",
-            "use_silk_theme_by_default", "use_system_font", "enable_custom_themes",
-            "enable_silk_theme", "enable_candidates_access_points_switching_animation",
-            "keyboard_redesign_google_sans", "keyboard_redesign_forbid_key_shadows"
+            "use_system_font"
         )
         for (flag in apFlags) {
             assertEquals("Flag $flag should be true", true, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
         }
     }
 
-    // --- Metered downloads ---
-
     @Test fun `Metered downloads flags enabled returns true`() {
         val prefs = mapOf("keyflux_metered_downloads" to true)
         val meteredFlags = listOf(
             "allow_language_pack_downloads_on_metered_connections",
-            "allow_metered_network_to_download_langid_model",
             "allow_metered_small_speech_pack_downloads",
             "force_speech_language_pack_updates"
         )
@@ -306,15 +287,11 @@ class DexKitIntegrationTests {
         }
     }
 
-    // --- Inline suggestions ---
-
     @Test fun `Inline suggestions flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_inline_suggestions" to true)
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_inline_suggestions_on_decoder_side", prefs))
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_multiword_predictions_as_inline_from_crank_cifg", prefs))
     }
-
-    // --- Proactive emoji ---
 
     @Test fun `Proactive emoji flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_proactive_emoji" to true)
@@ -322,25 +299,18 @@ class DexKitIntegrationTests {
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_expression_moment", prefs))
     }
 
-    // --- TFLite engine ---
-
     @Test fun `TFLite engine flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_tflite_engine" to true)
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_nwp_tflite_engine", prefs))
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_emoji_predictor_tflite_engine", prefs))
     }
 
-    // --- Fast access ---
-
     @Test fun `Fast access flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_fast_access" to true)
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_fast_access_bar", prefs))
-        // keyboard_redesign_google_sans is shared with access_point
-        val result = FlagsOverrideManager.evaluateFlagOverride("keyboard_redesign_google_sans", prefs)
-        assertNotNull("keyboard_redesign_google_sans should be overridden by fast access", result)
     }
 
-    // --- Priority / precedence tests ---
+    /* precedence */
 
     @Test fun `privacy telemetry disable takes precedence over AI flag`() {
         // When both privacy and AI are enabled, privacy telemetry flags should be disabled
@@ -359,7 +329,13 @@ class DexKitIntegrationTests {
         assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_unrelated_feature", prefs))
     }
 
-    // --- Edge cases ---
+    @Test fun `enabling one feature does not override another feature's flags`() {
+        val prefs = mapOf("keyflux_enable_ai" to true)
+        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_grammar_checker", prefs))
+        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_multilingual_typing", prefs))
+    }
+
+    /* edge cases */
 
     @Test fun `missing prefs default to false`() {
         val prefs = emptyMap<String, Any>()

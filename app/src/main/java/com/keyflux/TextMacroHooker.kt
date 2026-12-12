@@ -1,0 +1,263 @@
+package com.keyflux
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.inputmethod.InputConnection
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedHelpers
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+// Committed text: the one seam where paste sanitizing, macros and the date
+// shortcut intercept before the field sees the text.
+//
+// The connection is wrapped in a proxy. getCurrentInputConnection() runs on
+// every keystroke, so the last wrapper is cached per real connection instead of
+// allocating a new proxy each time.
+object TextMacroHooker {
+
+    const val PREF_DATE_MACRO = "keyflux_enable_date_macro"
+    const val TRIGGER = ".date"
+
+    private class Wrapped(val original: InputConnection, val proxy: InputConnection)
+
+    @Volatile
+    private var cached: Wrapped? = null
+
+    fun initGboard(plugin: PluginEntry, classLoader: ClassLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                "android.inputmethodservice.InputMethodService",
+                classLoader,
+                "getCurrentInputConnection",
+                object : XC_MethodHook() {
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        val real = param.result as? InputConnection ?: return
+
+                        // never wrap a wrapper
+                        if (Proxy.isProxyClass(real.javaClass) &&
+                            Proxy.getInvocationHandler(real) is Handler
+                        ) return
+
+                        val current = cached
+                        if (current != null && current.original === real) {
+                            param.result = current.proxy
+                            return
+                        }
+
+                        val proxy = Proxy.newProxyInstance(
+                            classLoader,
+                            arrayOf(InputConnection::class.java),
+                            Handler(plugin, real)
+                        ) as InputConnection
+                        // two threads can build one at once, both are usable
+                        cached = Wrapped(real, proxy)
+                        param.result = proxy
+                    }
+                }
+            )
+            plugin.log("InputConnection wrapped")
+        } catch (t: Throwable) {
+            plugin.logAlways("InputConnection hook failed: ${t.message}")
+            plugin.failedHooks.add("InputConnection")
+        }
+    }
+
+    // plain trigger check, unit tested
+    fun shouldExpandDateMacro(committed: String, before: String): Boolean =
+        committed == " " && before.endsWith(TRIGGER)
+
+    class Handler(
+        private val plugin: PluginEntry,
+        private val original: InputConnection
+    ) : InvocationHandler {
+
+        private val undoStack = UndoStack()
+
+        // equals/hashCode/toString describe the proxy itself, otherwise Gboard
+        // treats it as a duplicate of the real connection inside collections
+        override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
+            when (method.name) {
+                "equals" -> if (args?.size == 1) return proxy === args[0]
+                "hashCode" -> if (args.isNullOrEmpty()) return System.identityHashCode(proxy)
+                "toString" -> if (args.isNullOrEmpty()) return "KeyFluxInputConnection"
+            }
+
+            if (method.name == "commitText" && args != null && args.size >= 2) {
+                val text = args[0] as? CharSequence
+                val cursor = args[1] as? Int ?: 1
+                sanitizePaste(text)?.let { cleaned ->
+                    return try {
+                        original.commitText(cleaned, cursor)
+                    } catch (e: Exception) {
+                        false
+                    }
+                }
+                tryActionMacro(text)?.let { return it }
+                tryExpandMacro(text)?.let { return it }
+                tryExpand(text, cursor)?.let { return it }
+                recordCommit(text)
+            } else if (method.name == "deleteSurroundingText" && args != null && args.size >= 2) {
+                recordDelete(args)
+            }
+
+            return try {
+                if (args != null) method.invoke(original, *args) else method.invoke(original)
+            } catch (e: InvocationTargetException) {
+                throw e.targetException ?: e
+            }
+        }
+
+        // cleaned text when the paste sanitizer changed it, null to leave alone
+        private fun sanitizePaste(text: CharSequence?): CharSequence? {
+            if (text == null) return null
+            if (!plugin.prefs.pasteSanitize) return null
+            if (plugin.isCurrentFieldSecure) return null
+            val cleaned = PasteSanitizer.sanitize(text)
+            return if (cleaned.toString() == text.toString()) null else cleaned
+        }
+
+        // ;undo / ;redo replay the last action, null to continue normally
+        private fun tryActionMacro(text: CharSequence?): Boolean? {
+            if (text == null || text.toString() != " ") return null
+            if (!plugin.prefs.enableUndo) return null
+            if (plugin.isCurrentFieldSecure) return null
+
+            val before = try {
+                original.getTextBeforeCursor(16, 0)?.toString()
+            } catch (t: Throwable) {
+                null
+            } ?: return null
+            val isUndo = when {
+                before.endsWith("${MacroEngine.DEFAULT_PREFIX}undo", ignoreCase = true) -> true
+                before.endsWith("${MacroEngine.DEFAULT_PREFIX}redo", ignoreCase = true) -> false
+                else -> return null
+            }
+            val name = if (isUndo) "undo" else "redo"
+            val action = (if (isUndo) undoStack.undo() else undoStack.redo()) ?: return null
+            val effect = UndoStack.effect(action, isUndo)
+            val verb = if (effect is UndoStack.Action.Delete) "delete" else "commit"
+
+            plugin.log("$name: $verb (${actionLen(effect)} chars)")
+            original.beginBatchEdit()
+            try {
+                original.deleteSurroundingText(name.length + 1, 0) // drop the trigger
+                when (effect) {
+                    is UndoStack.Action.Delete -> original.deleteSurroundingText(effect.text.length, 0)
+                    is UndoStack.Action.Commit -> original.commitText(effect.text, 1)
+                }
+                return true
+            } catch (t: Throwable) {
+                plugin.log("$name failed: ${t.message}")
+                return null
+            } finally {
+                original.endBatchEdit()
+            }
+        }
+
+        private fun actionLen(action: UndoStack.Action): Int = when (action) {
+            is UndoStack.Action.Commit -> action.text.length
+            is UndoStack.Action.Delete -> action.text.length
+        }
+
+        private fun recordCommit(text: CharSequence?) {
+            if (text == null || !plugin.prefs.enableUndo || plugin.isCurrentFieldSecure) return
+            val s = text.toString()
+            if (s.isNotEmpty() && s.length <= UndoStack.MAX_COMMIT) undoStack.recordCommit(s)
+        }
+
+        private fun recordDelete(args: Array<out Any?>?) {
+            if (args == null || !plugin.prefs.enableUndo || plugin.isCurrentFieldSecure) return
+            val before = args.getOrNull(0) as? Int ?: 0
+            val after = args.getOrNull(1) as? Int ?: 0
+            if (before <= 0 && after <= 0) return
+            val text = try {
+                val b = if (before > 0) original.getTextBeforeCursor(before, 0)?.toString() ?: "" else ""
+                val a = if (after > 0) original.getTextAfterCursor(after, 0)?.toString() ?: "" else ""
+                b + a
+            } catch (t: Throwable) {
+                ""
+            }
+            if (text.isNotEmpty()) undoStack.recordDelete(text)
+        }
+
+        // commitText result when a macro trigger fired, null to continue normally
+        private fun tryExpandMacro(text: CharSequence?): Boolean? {
+            if (text == null || text.toString() != " ") return null
+            if (!plugin.prefs.enableMacros) return null
+            if (plugin.isCurrentFieldSecure) return null
+
+            val before = try {
+                original.getTextBeforeCursor(64, 0)?.toString()
+            } catch (t: Throwable) {
+                null
+            } ?: return null
+            val name = MacroEngine.trigger(before) ?: return null
+            var expansion = MacroEngine.expansion(name, plugin.userMacros) { resolveDynamic(it) } ?: return null
+            if (name.equals("clip", ignoreCase = true) && plugin.prefs.pasteSanitize) {
+                expansion = PasteSanitizer.sanitize(expansion).toString()
+            }
+
+            // Never log expansion contents: ;clip or a user macro may hold private text.
+            plugin.log("macro $name (${expansion.length} chars)")
+            original.beginBatchEdit()
+            try {
+                original.deleteSurroundingText(name.length + 1, 0) // trigger plus prefix
+                return original.commitText(expansion, 1)
+            } catch (t: Throwable) {
+                plugin.log("macro failed: ${t.message}")
+                return null
+            } finally {
+                original.endBatchEdit()
+            }
+        }
+
+        private fun resolveDynamic(name: String): String? = when (name.lowercase()) {
+            "dt" -> SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            "dtt" -> SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+            "time" -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            "clip" -> readClipboard()
+            else -> null
+        }
+
+        private fun readClipboard(): String? {
+            val context = plugin.appContext ?: return null
+            return try {
+                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+                manager.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+            } catch (t: Throwable) {
+                null
+            }
+        }
+
+        // commitText result when the date macro fired, null to continue normally
+        private fun tryExpand(text: CharSequence?, cursor: Int): Boolean? {
+            if (text == null || text.length != 1) return null
+            if (!plugin.prefs.enableDateMacro) return null
+            if (plugin.isCurrentFieldSecure) return null
+
+            try {
+                val before = original.getTextBeforeCursor(TRIGGER.length, 0)?.toString() ?: return null
+                if (!shouldExpandDateMacro(text.toString(), before)) return null
+
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+                plugin.log("macro expanded to $stamp")
+                original.beginBatchEdit()
+                try {
+                    original.deleteSurroundingText(TRIGGER.length, 0)
+                    return original.commitText("$stamp ", cursor)
+                } finally {
+                    original.endBatchEdit()
+                }
+            } catch (t: Throwable) {
+                plugin.log("macro failed: ${t.message}")
+                return null
+            }
+        }
+    }
+}

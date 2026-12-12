@@ -1,976 +1,473 @@
 package com.keyflux
 
+import android.app.AndroidAppHelper
 import android.app.Application
 import android.content.Context
-import android.content.Intent
 import android.content.res.Resources
-import android.net.Uri
-import androidx.core.content.edit
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.XposedHelpers.ClassNotFoundError
-import de.robv.android.xposed.XposedHelpers.findAndHookMethod
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import java.lang.reflect.Modifier
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
-import kotlinx.coroutines.*
-import java.lang.System.loadLibrary
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Main Xposed entry point for KeyFlux.
- * Orchestrates initialization, context hooks, and parallel hooker loading.
- * Delegates to PreferencesManager, FlagsOverrideManager, and PreferenceUIHelper.
- */
+// Entry point: grab a Gboard context and start everything else.
+//
+// The order matters. Nothing is hooked before a context exists, because the
+// preferences are read from it. Every hooker failure is recorded in failedHooks
+// and disables just its own feature instead of taking the process down.
 class PluginEntry : IXposedHookLoadPackage {
+
     companion object {
-        const val SP_FILE_NAME = "KeyFluxPrefs"
         const val TAG = "xposed-KeyFlux-hook-"
         const val PACKAGE_NAME = "com.google.android.inputmethod.latin"
+
         val isInitialized = AtomicBoolean(false)
 
-        /** Fragment class names that indicate the main Gboard settings screen. */
-        val SETTINGS_HEADER_KEYWORDS = listOf(
-            "SettingsActivity", "PreferenceHeaderFragment", "Header"
+        // keys that only exist on the main screen (5.9.50 uses the header line)
+        val MAIN_SETTINGS_MARKERS = SectionProfile.MAIN_MARKERS
+
+        val INJECTED_SWITCH_KEYS = PreferenceSpecs.switchKeys
+        val INJECTED_INPUT_KEYS = PreferenceSpecs.inputKeys
+        val INJECTED_EXPERIMENTAL_KEYS = PreferenceSpecs.experimentalKeys
+        val BOTTOM_KEYS = PreferenceSpecs.bottomKeys
+
+        const val SP_KEY_FLAG_MISSING = "SP_KEY_FLAG_MISSING"
+        private const val SP_KEY_MODULE_VERSION = "SP_KEY_MODULE_VERSION"
+        private const val SP_KEY_CACHE_SCHEMA = "SP_KEY_CACHE_SCHEMA"
+        private const val CACHE_SCHEMA = 2
+        private const val SP_KEY_CLIP_PROVIDER = "SP_KEY_CLIP_PROVIDER"
+        private const val SP_KEY_TELEMETRY_METHODS = "SP_KEY_TELEMETRY_METHODS"
+        private const val SP_KEY_CRONET_CLASSES = "SP_KEY_CRONET_CLASSES"
+
+        val SECTION_ANCHORS: Map<String, List<String>> = SectionProfile.sections.associateWith { section ->
+            SectionProfile.names(section)
+        }
+
+        // dark surfaces Gboard itself uses, matched by value because the resource
+        // names are obfuscated and change between builds
+        val DARK_GBOARD_SURFACE_COLORS: Set<Int> = setOf(
+            0xFF202124.toInt(), 0xFF131314.toInt(), 0xFF1F1F1F.toInt(),
+            0xFF1C1B1F.toInt(), 0xFF171717.toInt(), 0xFF2C2C2C.toInt(),
+            0xFF303030.toInt(), 0xFF18191A.toInt(), 0xFF282A2D.toInt()
         )
 
-        /** Preference keys that indicate the main settings screen. */
-        val MAIN_SETTINGS_MARKERS = listOf(
-            "pref_key_languages", "pref_key_theme"
-        )
-
-        /** All preference keys that KeyFlux injects into Gboard settings. */
-        val INJECTED_SWITCH_KEYS = listOf(
-            "keyflux_enable_multilingual",
-            "keyflux_metered_downloads", "keyflux_enable_floating",
-            "keyflux_enable_access_point", "keyflux_enable_amoled",
-            "keyflux_enable_grammar", "keyflux_enable_ai",
-            "keyflux_secure_clipboard",
-            "keyflux_enable_emoji_kitchen",
-            "keyflux_force_incognito", "keyflux_enable_privacy",
-            "keyflux_log_switch"
-        )
-
-        val INJECTED_INPUT_KEYS = listOf(
-            "keyflux_clip_days", "keyflux_clip_size"
-        )
-
-        val INJECTED_EXPERIMENTAL_KEYS = listOf(
-            "keyflux_enable_inline_suggestions",
-            "keyflux_enable_proactive_emoji",
-            "keyflux_enable_clipboard_chips",
-            "keyflux_enable_tflite_engine",
-            "keyflux_enable_fast_access"
-        )
-
-        /** Keys that appear at the very bottom after all sections. */
-        val BOTTOM_KEYS = listOf(
-            "keyflux_force_stop_btn"
-        )
-
-        /** Check whether a fragment should receive KeyFlux settings injection. */
+        // Markers only. The old class-name list matched
+        // com.google.android.inputmethod.latin.SettingsActivity, which Gboard
+        // does not ship (the real one is ...inputmethod.latin.preference), so it
+        // could not tell the main screen apart from a sub-screen.
         fun shouldInjectSettings(
-            fragmentClassName: String,
             hasMainSettingsMarker: Boolean,
             alreadyInjected: Boolean
         ): Boolean {
             if (alreadyInjected) return false
-            if (hasMainSettingsMarker) return true
-            return SETTINGS_HEADER_KEYWORDS.any { fragmentClassName.contains(it) }
-        }
-
-        /** Check whether a fragment has already been injected with KeyFlux preferences. */
-        fun isAlreadyInjected(prefsMap: Map<String, Any>): Boolean {
-            return prefsMap.containsKey("keyflux_enable_multilingual")
+            return hasMainSettingsMarker
         }
     }
 
     init {
+        loadDexkit(null)
+    }
+
+    @Volatile
+    private var dexkitReady = false
+
+    // System.loadLibrary only sees extracted libs; some loaders hand the module
+    // back from inside the apk, so fall back to pulling the .so out of the zip.
+    // Everything here is local on purpose: init runs before the companion
+    // fields exist.
+    @android.annotation.SuppressLint("UnsafeDynamicallyLoadedCode")
+    private fun loadDexkit(context: Context?): Boolean {
+        if (dexkitReady) return true
         try {
-            loadLibrary("dexkit")
+            System.loadLibrary("dexkit")
+            dexkitReady = true
+            return true
         } catch (t: Throwable) {
-            logAlways("failed to load dexkit library: ${t.message}")
+            // try the apk entry below
+        }
+
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull {
+            it.startsWith("arm") || it.startsWith("x86")
+        } ?: return false
+        if (context == null) return false
+
+        val entry = "lib/$abi/libdexkit.so"
+        val stream = openModuleEntry(entry) ?: run {
+            logAlways("no $entry in the module apk")
+            return false
+        }
+        return try {
+            val out = java.io.File(context.codeCacheDir, "libdexkit-$abi.so")
+            stream.use { input -> out.outputStream().use { output -> input.copyTo(output) } }
+            System.load(out.absolutePath)
+            dexkitReady = true
+            true
+        } catch (t: Throwable) {
+            logAlways("dexkit load failed: ${t.message}")
+            false
         }
     }
 
-    // --- Delegates ---
+    // The module is handed to the target by a zip-path class loader, so the
+    // class loader already knows where its apk is: .../base.apk!/lib/arm64-v8a.
+    // Reading the entry from that apk avoids guessing the install path.
+    private fun openModuleEntry(entry: String): java.io.InputStream? {
+        val nativeDirs = try {
+            val pathList = XposedHelpers.getObjectField(javaClass.classLoader, "pathList")
+            XposedHelpers.getObjectField(pathList, "nativeLibraryDirectories") as? List<*>
+        } catch (t: Throwable) {
+            null
+        }
+
+        val apk = nativeDirs?.firstOrNull { it is java.io.File && it.path.contains("!/lib/") }
+            ?.let { it as java.io.File }?.path?.substringBefore("!/lib/")
+
+        if (apk != null) {
+            try {
+                val zip = java.util.zip.ZipFile(apk)
+                zip.getInputStream(zip.getEntry(entry))?.let { return it }
+            } catch (t: Throwable) {
+                log("zip read failed: ${t.message}")
+            }
+        }
+        return javaClass.classLoader?.getResourceAsStream(entry)
+    }
+
     internal val prefs = PreferencesManager(this)
     internal val flagsOverride = FlagsOverrideManager(this)
     internal val prefUI = PreferenceUIHelper(this)
+    internal val settingsInjector = SettingsInjector(this)
 
     @Volatile
     internal var isCurrentFieldSecure: Boolean = false
+
+    // package of the app whose field is focused, set on every onStartInput
+    @Volatile
+    internal var currentPackage: String? = null
+
+    // per-app overrides, parsed from the JSON pref at startup
+    @Volatile
+    internal var profiles: Map<String, Map<String, Any>> = emptyMap()
+
+    // custom text macros, parsed from the JSON pref at startup
+    @Volatile
+    internal var userMacros: Map<String, String> = emptyMap()
+
+    @Volatile
+    internal var appContext: Context? = null
+
     internal var preferenceHooksApplied = false
-    val failedHooks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    // --- Proxy accessors for hooker files (keep binary compatibility) ---
+    val failedHooks = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
-    internal var prefsMap: HashMap<String, Any>
-        get() = prefs.prefsMap
-        set(value) { prefs.prefsMap = value }
+    // Screens already injected. Weak keys because androidx.Preference does not
+    // override equals, so this is effectively an identity set; a recycled hash
+    // can then never block injection into a fresh screen.
+    internal val injectedScreens: MutableSet<Any> =
+        Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap<Any, Boolean>()))
 
-    internal val clipboardTextSize: Int get() = prefs.clipboardTextSize
-    internal val clipboardTextTime: Long get() = prefs.clipboardTextTime
-    internal val logSwitch: Boolean get() = prefs.logSwitch
-    internal val enableAi: Boolean get() = prefs.enableAi
-    internal val enableGrammar: Boolean get() = prefs.enableGrammar
-    internal val enableMultilingual: Boolean get() = prefs.enableMultilingual
-    internal val enableFloating: Boolean get() = prefs.enableFloating
-    internal val enableEmojiKitchen: Boolean get() = prefs.enableEmojiKitchen
-    internal val enableAccessPoint: Boolean get() = prefs.enableAccessPoint
-    internal val meteredDownloads: Boolean get() = prefs.meteredDownloads
-    internal val enableAmoled: Boolean get() = prefs.enableAmoled
-    internal val forceIncognito: Boolean get() = prefs.forceIncognito
-    internal val enablePrivacy: Boolean get() = prefs.enablePrivacy
-    internal val secureClipboard: Boolean get() = prefs.secureClipboard
-    internal val enableInlineSuggestions: Boolean get() = prefs.enableInlineSuggestions
-    internal val enableProactiveEmoji: Boolean get() = prefs.enableProactiveEmoji
-    internal val enableClipboardChips: Boolean get() = prefs.enableClipboardChips
-    internal val enableTfliteEngine: Boolean get() = prefs.enableTfliteEngine
-    internal val enableFastAccess: Boolean get() = prefs.enableFastAccess
-
-    internal fun getSafeSharedPreferences(context: Context, name: String) =
-        prefs.getSafeSharedPreferences(context, name)
-
-    internal fun loadPreferences(context: Context) = prefs.loadPreferences(context)
-    internal fun savePreferenceToProvider(context: Context, key: String, value: Any) =
-        prefs.savePreferenceToProvider(context, key, value)
-
-    internal fun isSensitiveText(text: String) = prefs.isSensitiveText(text)
-
-    // --- Logging ---
+    // flags confirmed absent from the installed Gboard
+    @Volatile
+    internal var unavailableFlags: Set<String> = emptySet()
 
     internal fun log(str: String) {
-        if (logSwitch) {
-            XposedBridge.log("$TAG$str")
-        }
+        if (prefs.logSwitch) XposedBridge.log("$TAG$str")
     }
 
     internal fun logAlways(str: String) {
         XposedBridge.log("$TAG$str")
     }
 
-    // --- Initialization ---
+    // Build the module is running under. -1 until a context arrived, which is
+    // also when the version profile becomes meaningful.
+    @Volatile
+    internal var versionCode: Long = -1L
+
+    // --- initialization ---
 
     internal fun initializeKeyFlux(context: Context, classLoader: ClassLoader) {
-        try {
-            val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-            val code = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                packageInfo.longVersionCode
-            } else {
-                @Suppress("DEPRECATION")
-                packageInfo.versionCode.toLong()
-            }
-            logAlways("Gboard version: ${packageInfo.versionName} ($code)")
-        } catch (t: Throwable) {
-            logAlways("Failed to get Gboard version info")
-        }
+        appContext = context.applicationContext ?: context
+        val versionName = CompatibilityManager.getVersionName(context)
+        val code = CompatibilityManager.getVersionCode(context)
+        versionCode = code
+        logAlways("Gboard $versionName ($code), profile ${VersionCatalog.profileName(code)}")
 
         try {
-            loadPreferences(context)
-            prefs.registerSettingsObserver(context)
+            prefs.loadPreferences(context)
+            profiles = PerAppProfiles.parse(prefs.prefsMap[PerAppProfiles.PREF_KEY] as? String)
+            userMacros = MacroEngine.parse(prefs.prefsMap[MacroEngine.PREF_USER_MACROS] as? String)
+            logAlways("prefs: log=${prefs.logSwitch} secure=${prefs.secureClipboard} size=${prefs.clipboardTextSize}")
 
-            val sp = getSafeSharedPreferences(context, "keyflux_hook")
-            val spKeyMethodReadConfig = "SP_KEY_METHOD_READ_CONFIG"
-            val spKeyVersion = "SP_KEY_VERSION"
-            val versionCode = try {
-                val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-                    packageInfo.longVersionCode
-                } else {
-                    @Suppress("DEPRECATION")
-                    packageInfo.versionCode.toLong()
-                }
-            } catch (e: Exception) {
-                log("Failed to get package info for version code: ${e.message}")
-                -1L
-            }
-            val gboardVersion = sp.getLong(spKeyVersion, -1L)
-            val isSameVersion = versionCode == gboardVersion
+            val sp = prefs.getSafeSharedPreferences(context, "keyflux_hook")
+            val cachedVersion = sp.getLong("SP_KEY_VERSION", -1L)
+            val cachedModule = sp.getInt(SP_KEY_MODULE_VERSION, -1)
+            val cachedSchema = sp.getInt(SP_KEY_CACHE_SCHEMA, -1)
+            val cacheValid = cachedVersion == code &&
+                cachedModule == BuildConfig.VERSION_CODE &&
+                cachedSchema == CACHE_SCHEMA
 
-            val methodReadConfigStr = sp.getString(spKeyMethodReadConfig, null)
-            val dexMethodReadConfig: DexMethod? = methodReadConfigStr?.let {
-                try {
-                    DexMethod(it)
-                } catch (e: Exception) {
-                    log("Deserializing cached DexMethod failed: $it")
-                    null
-                }
+            if (!cacheValid) {
+                sp.edit()
+                    .remove("SP_KEY_METHOD_READ_CONFIG")
+                    .remove(SP_KEY_FLAG_MISSING)
+                    .remove(SP_KEY_CLIP_PROVIDER)
+                    .remove(SP_KEY_TELEMETRY_METHODS)
+                    .remove(SP_KEY_CRONET_CLASSES)
+                    .apply()
+                unavailableFlags = emptySet()
+                logAlways("cache from another build dropped")
             }
 
-            if (isSameVersion && dexMethodReadConfig != null) {
-                log("Using cached ReadConfig method: ${dexMethodReadConfig.serialize()}")
-                try {
-                    FlagsManager.hook(this@PluginEntry, classLoader, dexMethodReadConfig)
-                } catch (t: Throwable) {
-                    log("Failed to hook cached FlagsManager: ${t.message}")
-                    failedHooks.add("FlagsManager")
+            var readConfigHooked = false
+            var hasTelemetryCache = false
+            var hasFlagCache = false
+            var hasCronetCache = false
+
+            if (cacheValid) {
+                if (sp.contains(SP_KEY_FLAG_MISSING)) {
+                    val scanned = sp.getStringSet(SP_KEY_FLAG_MISSING, null)?.toSet() ?: emptySet()
+                    flagsOverride.refreshUnavailable(scanned)
+                    hasFlagCache = true
                 }
-            } else {
-                CoroutineScope(Dispatchers.Default).launch {
-                    log("Resolving ReadConfig method via DexKit (version changed or cache miss)...")
-                    val dexBridge = try {
-                        DexKitBridge.create(classLoader, true)
-                    } catch (t: Throwable) {
-                        log("Failed to initialize DexKitBridge: ${t.message}")
-                        failedHooks.add("DexKitBridge")
+
+                val cachedMethod = sp.getString("SP_KEY_METHOD_READ_CONFIG", null)
+                val dexMethod = cachedMethod?.let {
+                    try {
+                        DexMethod(it)
+                    } catch (e: Exception) {
+                        log("bad cached DexMethod: $it")
                         null
                     }
-                    val method = dexBridge?.let { flagsOverride.findReadConfigMethod(it) }
-                    if (method != null) {
-                        sp.edit {
-                            putLong(spKeyVersion, versionCode)
-                            putString(spKeyMethodReadConfig, method.serialize())
-                        }
-                        log("ReadConfig method resolved and cached: ${method.serialize()}")
-                        try {
-                            FlagsManager.hook(this@PluginEntry, classLoader, method)
-                        } catch (t: Throwable) {
-                            log("Failed to hook FlagsManager: ${t.message}")
-                            failedHooks.add("FlagsManager")
-                        }
+                }
+                if (dexMethod != null) {
+                    log("ReadConfig from cache: ${dexMethod.serialize()}")
+                    readConfigHooked = FlagsManager.hook(this, classLoader, dexMethod)
+                }
+
+                if (!ClipboardHooker.retentionHooked && sp.contains(SP_KEY_CLIP_PROVIDER)) {
+                    ClipboardHooker.finishRetention(this, classLoader, sp.getString(SP_KEY_CLIP_PROVIDER, null))
+                }
+
+                if (sp.contains(SP_KEY_TELEMETRY_METHODS)) {
+                    val cachedTelemetry = sp.getStringSet(SP_KEY_TELEMETRY_METHODS, null)?.toSet() ?: emptySet()
+                    if (cachedTelemetry.isEmpty()) {
+                        failedHooks.add("TelemetryHooker")
+                        hasTelemetryCache = true
                     } else {
-                        log("Failed to resolve ReadConfig method via DexKit")
-                        failedHooks.add("FlagsManager")
+                        hasTelemetryCache = TelemetryHooker.hookMethods(this, classLoader, cachedTelemetry)
                     }
-                    try {
-                        dexBridge?.close()
+                }
+
+                if (sp.contains(SP_KEY_CRONET_CLASSES)) {
+                    val cachedCronet = sp.getStringSet(SP_KEY_CRONET_CLASSES, null)?.toSet() ?: emptySet()
+                    if (cachedCronet.isNotEmpty()) NetworkBlocker.hookCronet(this, classLoader, cachedCronet)
+                    hasCronetCache = true
+                }
+            }
+
+            val needReadConfig = !readConfigHooked
+            val needFlags = !hasFlagCache
+            val needClip = !ClipboardHooker.retentionHooked
+            val needTelemetry = !hasTelemetryCache
+            val needCronet = !hasCronetCache
+            if (!needReadConfig && !needFlags && !needClip && !needTelemetry && !needCronet) return
+
+            val dexReady = loadDexkit(context)
+
+            // Single DexKit pass for every uncached discovery so startup opens
+            // at most one native bridge per build update.
+            CoroutineScope(Dispatchers.Default).launch {
+                if (!dexReady) {
+                    failedHooks.add("DexKitBridge")
+                    if (needClip) ClipboardHooker.finishRetention(this@PluginEntry, classLoader, null)
+                    if (needTelemetry) failedHooks.add("TelemetryHooker")
+                    return@launch
+                }
+                var bridge: DexKitBridge? = null
+                try {
+                    bridge = try {
+                        DexKitBridge.create(classLoader, true)
                     } catch (t: Throwable) {
-                        log("Failed to close DexKitBridge: ${t.message}")
+                        logAlways("dexkit bridge failed: ${t.message}")
+                        failedHooks.add("DexKitBridge")
+                        if (needClip) ClipboardHooker.finishRetention(this@PluginEntry, classLoader, null)
+                        if (needTelemetry) failedHooks.add("TelemetryHooker")
+                        null
+                    } ?: return@launch
+
+                    val editor = sp.edit()
+                        .putLong("SP_KEY_VERSION", code)
+                        .putInt(SP_KEY_MODULE_VERSION, BuildConfig.VERSION_CODE)
+                        .putInt(SP_KEY_CACHE_SCHEMA, CACHE_SCHEMA)
+
+                    if (needReadConfig) {
+                        val method = flagsOverride.findReadConfigMethod(bridge)
+                        if (method == null || !FlagsManager.hook(this@PluginEntry, classLoader, method)) {
+                            failedHooks.add("FlagsManager")
+                        } else {
+                            editor.putString("SP_KEY_METHOD_READ_CONFIG", method.serialize())
+                        }
+                    }
+
+                    if (needFlags) {
+                        val missing = flagsOverride.scanFlagExistence(bridge, FlagCatalog.allFlagNames())
+                        flagsOverride.refreshUnavailable(missing)
+                        editor.putStringSet(SP_KEY_FLAG_MISSING, missing)
+                    }
+
+                    if (needClip) {
+                        val provider = ClipboardHooker.findProviderInDex(bridge) { log(it) }
+                        editor.putString(SP_KEY_CLIP_PROVIDER, provider.orEmpty())
+                        ClipboardHooker.finishRetention(this@PluginEntry, classLoader, provider)
+                    }
+
+                    if (needTelemetry) {
+                        val methods = TelemetryHooker.discover(bridge) { log(it) }
+                        editor.putStringSet(SP_KEY_TELEMETRY_METHODS, methods)
+                        TelemetryHooker.hookMethods(this@PluginEntry, classLoader, methods)
+                    }
+
+                    if (needCronet) {
+                        val cronet = NetworkBlocker.discoverCronet(bridge) { log(it) }
+                        editor.putStringSet(SP_KEY_CRONET_CLASSES, cronet)
+                        if (cronet.isNotEmpty()) NetworkBlocker.hookCronet(this@PluginEntry, classLoader, cronet)
+                    }
+
+                    editor.apply()
+                } catch (t: Throwable) {
+                    logAlways("dexkit stage failed: ${t.message}")
+                } finally {
+                    try {
+                        bridge?.close()
+                    } catch (t: Throwable) {
+                        log("bridge close failed: ${t.message}")
                     }
                 }
             }
         } catch (t: Throwable) {
-            logAlways("Error during initializeKeyFlux: ${t.message}")
+            logAlways("initializeKeyFlux failed: ${t.message}")
         }
     }
 
-    // --- Xposed entry point ---
+    // --- entry ---
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != PACKAGE_NAME || lpparam.processName != PACKAGE_NAME) {
-            return
-        }
+        if (lpparam.packageName != lpparam.processName) return
+        if (lpparam.packageName != PACKAGE_NAME) return
 
+        val classLoader = lpparam.classLoader
         try {
-            val packageName = lpparam.packageName
-            val processName = lpparam.processName
-            val classLoader = lpparam.classLoader
+            TextMacroHooker.initGboard(this, classLoader)
 
-            GodModeHookers.initGboard(classLoader)
+            logAlways("loaded ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) into ${lpparam.packageName} on " +
+                "${CompatibilityManager.manufacturer} ${android.os.Build.MODEL}, " +
+                "Android ${CompatibilityManager.androidVersion}")
+            if (CompatibilityManager.hasAggressiveOem) logAlways("OEM: ${CompatibilityManager.manufacturer}")
 
-            logAlways("Plugin loaded: package=$packageName, process=$processName, moduleVersion=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-            logAlways("Device: ${CompatibilityManager.manufacturer} ${android.os.Build.MODEL}, Android ${CompatibilityManager.androidVersion} (API ${CompatibilityManager.sdkInt})")
-            if (CompatibilityManager.hasAggressiveOem) logAlways("OEM detected: aggressive process management (${CompatibilityManager.manufacturer})")
-            logAlways("Initial config: logSwitch=$logSwitch, enableAi=$enableAi, clipboardTextSize=$clipboardTextSize")
+            hookContext(classLoader)
 
-            // Primary: ContextWrapper#attachBaseContext
-            try {
-                XposedHelpers.findAndHookMethod(
-                    android.content.ContextWrapper::class.java,
-                    "attachBaseContext",
-                    Context::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            try {
-                                if (isInitialized.compareAndSet(false, true)) {
-                                    logAlways("Selected context hook path: ContextWrapper#attachBaseContext")
-                                    val context = param.args[0] as? Context ?: return
-                                    initializeKeyFlux(context, classLoader)
-                                }
-                            } catch (t: Throwable) {
-                                logAlways("Error during ContextWrapper#attachBaseContext hook execution: ${t.message}")
-                            }
-                        }
-                    }
-                )
-            } catch (t: Throwable) {
-                logAlways("Failed to hook ContextWrapper#attachBaseContext: ${t.message}")
-            }
-
-            // Fallback: Application#attach
-            try {
-                XposedHelpers.findAndHookMethod(
-                    Application::class.java,
-                    "attach",
-                    Context::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            try {
-                                if (isInitialized.compareAndSet(false, true)) {
-                                    logAlways("Selected context hook path: Application#attach")
-                                    val context = param.args[0] as? Context ?: return
-                                    initializeKeyFlux(context, classLoader)
-                                }
-                            } catch (t: Throwable) {
-                                logAlways("Error during Application#attach hook execution: ${t.message}")
-                            }
-                        }
-                    }
-                )
-            } catch (t: Throwable) {
-                logAlways("Failed to hook Application#attach: ${t.message}")
-            }
-
-            // Load hookers in parallel (WaEnhancer pattern)
-            val executorService = java.util.concurrent.Executors.newFixedThreadPool(3)
-            val hookers = listOf(
-                Runnable {
+            val pool = Executors.newFixedThreadPool(3)
+            val tasks = listOf<Pair<String, () -> Unit>>(
+                "ClipboardHooker" to { ClipboardHooker.hook(this, classLoader) },
+                "PreferenceHooker" to { settingsInjector.hookPreferenceFragments(classLoader) },
+                "ThemeHooker" to { ThemeHooker.hook(this, classLoader) },
+                "NetworkBlocker" to { NetworkBlocker.hook(this, classLoader) }
+            )
+            for ((name, task) in tasks) {
+                pool.execute {
                     try {
-                        ClipboardHooker.hook(this, classLoader)
-                        logAlways("Successfully hooked Clipboard")
+                        task()
+                        logAlways("$name ok")
                     } catch (t: Throwable) {
-                        logAlways("CRASH PREVENTED: Error hooking Clipboard: ${t.message}")
-                        failedHooks.add("ClipboardHooker")
-                    }
-                },
-                Runnable {
-                    try {
-                        PreferenceHooker.hook(this, classLoader)
-                        logAlways("Successfully hooked Preferences")
-                    } catch (t: Throwable) {
-                        logAlways("CRASH PREVENTED: Error hooking Preferences: ${t.message}")
-                        failedHooks.add("PreferenceHooker")
-                    }
-                },
-                Runnable {
-                    try {
-                        ThemeHooker.hook(this, classLoader)
-                        logAlways("Successfully hooked Theme")
-                    } catch (t: Throwable) {
-                        logAlways("CRASH PREVENTED: Error hooking Theme: ${t.message}")
-                        failedHooks.add("ThemeHooker")
+                        logAlways("$name failed: ${t.message}")
+                        failedHooks.add(name)
                     }
                 }
-            )
-
-            for (hooker in hookers) {
-                executorService.submit(hooker)
             }
-            executorService.shutdown()
-            executorService.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
-
+            // not awaited: hookers are independent and settings are injected much
+            // later, when the user opens the screen
+            pool.shutdown()
         } catch (t: Throwable) {
-            logAlways("CRASH PREVENTED in handleLoadPackage: ${t.stackTraceToString()}")
+            logAlways("handleLoadPackage failed: ${t.stackTraceToString()}")
         }
     }
 
-    // --- Color override (used by ThemeHooker) ---
+    // Two context sources: attachBaseContext is the main one, Application#attach
+    // the backup. The guard makes initialization run once.
+    private fun hookContext(classLoader: ClassLoader) {
+        fun install(className: String, methodName: String, label: String) {
+            try {
+                XposedHelpers.findAndHookMethod(className, classLoader, methodName, Context::class.java,
+                    object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            try {
+                                if (!isInitialized.compareAndSet(false, true)) return
 
-    internal fun overrideColor(res: Resources, id: Int, originalColor: Int): Int? {
-        try {
-            val entryName = runCatching { res.getResourceEntryName(id) }.getOrNull() ?: return null
-            val packageName = runCatching { res.getResourcePackageName(id) }.getOrNull() ?: ""
+                                val context = try {
+                                    AndroidAppHelper.currentApplication()
+                                } catch (t: Throwable) {
+                                    null
+                                } ?: param.args[0] as? Context ?: return
 
-            if (logSwitch) {
-                log("overrideColor check: pkg=$packageName name=$entryName color=0x${Integer.toHexString(originalColor)}")
+                                logAlways("context from $label")
+                                initializeKeyFlux(context, classLoader)
+                            } catch (t: Throwable) {
+                                logAlways("$label hook: ${t.message}")
+                            }
+                        }
+                    })
+            } catch (t: Throwable) {
+                logAlways("$label hook failed: ${t.message}")
             }
-
-            if (packageName == "android" && entryName.startsWith("system_surface_container") && !entryName.contains("high")) {
-                if (logSwitch) log("Overriding system color $entryName to black")
-                return 0xFF000000.toInt()
-            }
-
-            if (packageName == "android" && (entryName == "colorBackground" || entryName == "background_dark")) {
-                if (logSwitch) log("Overriding system background $entryName to black")
-                return 0xFF000000.toInt()
-            }
-
-            if (packageName == PACKAGE_NAME && entryName == "0_resource_name_obfuscated") {
-                val hexColor = String.format("#%06X", 0xFFFFFF and originalColor)
-                if (hexColor == "#202124" || hexColor == "#131314" || hexColor == "#1F1F1F" ||
-                    hexColor == "#1C1B1F" || hexColor == "#171717" || hexColor == "#2C2C2C" ||
-                    hexColor == "#303030" || hexColor == "#18191A" || hexColor == "#282A2D") {
-                    if (logSwitch) log("Overriding Gboard obfuscated background color (original=$hexColor) to black")
-                    return 0xFF000000.toInt()
-                }
-            }
-        } catch (t: Throwable) {
-            log("Failed to extract color: ${t.message}")
         }
+
+        install("android.content.ContextWrapper", "attachBaseContext", "ContextWrapper#attachBaseContext")
+        install("android.app.Application", "attach", "Application#attach")
+    }
+
+    // --- colour override (called from ThemeHooker) ---
+
+    internal fun overrideColor(res: Resources, id: Int, original: Int): Int? {
+        val name = runCatching { res.getResourceEntryName(id) }.getOrNull() ?: return null
+        val pkg = runCatching { res.getResourcePackageName(id) }.getOrNull().orEmpty()
+
+        if (prefs.logSwitch) log("color $pkg/$name = 0x${Integer.toHexString(original)}")
+
+        if (pkg == "android") {
+            val black = name == "colorBackground" || name == "background_dark" ||
+                (name.startsWith("system_surface_container") && !name.contains("high"))
+            if (black) return 0xFF000000.toInt()
+        }
+
+        if (pkg == PACKAGE_NAME && original in DARK_GBOARD_SURFACE_COLORS) return 0xFF000000.toInt()
         return null
     }
 
-    // --- Utility ---
+    // --- helpers ---
 
-    internal fun tryHook(logStr: String, unit: ((name: String) -> Unit)) {
+    internal fun tryHook(tag: String, block: () -> Unit) {
         try {
-            unit(logStr)
+            block()
         } catch (e: NoSuchMethodError) {
-            log("NoSuchMethodError--$logStr")
-            failedHooks.add(logStr)
+            logAlways("missing method: $tag")
+            failedHooks.add(tag)
         } catch (e: ClassNotFoundError) {
-            log("ClassNotFoundError--$logStr")
-            failedHooks.add(logStr)
+            logAlways("missing class: $tag")
+            failedHooks.add(tag)
         } catch (t: Throwable) {
-            log("Unexpected error during hook setup: $logStr: ${t.message}")
-            failedHooks.add(logStr)
-        }
-    }
-
-    // --- Preference fragment hooking ---
-
-    /**
-     * Discover obfuscated preference-loading methods by signature instead of hardcoded names.
-     * Gboard obfuscates method names like 'bb' and 'bc' that load preferences from XML resources.
-     * We find them by matching their parameter signatures:
-     *   - bb: (int) -> void — loads preferences from a resource ID
-     *   - bc: (int, PreferenceGroup) -> void — loads preferences into a specific group
-     */
-    private fun findObfuscatedPreferenceMethod(
-        clazz: Class<*>,
-        preferenceGroupClass: Class<*>?
-    ): List<java.lang.reflect.Method> {
-        val result = ArrayList<java.lang.reflect.Method>()
-        try {
-            for (method in clazz.declaredMethods) {
-                if (Modifier.isAbstract(method.modifiers) || Modifier.isPrivate(method.modifiers)) continue
-                val params = method.parameterTypes
-                when {
-                    // Match obfuscated 'bb': single int param, void return
-                    params.size == 1 &&
-                        params[0] == Int::class.javaPrimitiveType &&
-                        method.returnType == Void.TYPE &&
-                        method.name != "addPreferencesFromResource" -> {
-                        result.add(method)
-                        log("Discovered obfuscated method '${method.name}' (int) -> void in ${clazz.name}")
-                    }
-                    // Match obfuscated 'bc': (int, PreferenceGroup) -> void
-                    params.size == 2 &&
-                        params[0] == Int::class.javaPrimitiveType &&
-                        preferenceGroupClass != null &&
-                        preferenceGroupClass.isAssignableFrom(params[1]) &&
-                        method.returnType == Void.TYPE -> {
-                        result.add(method)
-                        log("Discovered obfuscated method '${method.name}' (int, PreferenceGroup) -> void in ${clazz.name}")
-                    }
-                }
-            }
-        } catch (t: Throwable) {
-            log("Error discovering obfuscated methods: ${t.message}")
-        }
-        return result
-    }
-
-    internal fun hookPreferenceFragments(classLoader: ClassLoader) {
-        if (preferenceHooksApplied) return
-        try {
-            val prefFragmentClasses = listOf(
-                "com.google.android.libraries.inputmethod.preferencewidgets.CommonPreferenceFragment",
-                "androidx.preference.PreferenceFragmentCompat",
-                "android.support.v7.preference.PreferenceFragmentCompat"
-            )
-
-            val preferenceGroupClass = try {
-                XposedHelpers.findClass("androidx.preference.PreferenceGroup", classLoader)
-            } catch (t: Throwable) {
-                log("Could not find androidx.preference.PreferenceGroup: ${t.message}")
-                null
-            }
-
-            for (className in prefFragmentClasses) {
-                try {
-                    val clazz = XposedHelpers.findClass(className, classLoader)
-                    logAlways("Found PreferenceFragment class: $className")
-                    val methodsToHook = ArrayList<java.lang.reflect.Method>()
-
-                    // 1. Try standard method name first
-                    try {
-                        val m = XposedHelpers.findMethodExact(clazz, "addPreferencesFromResource", Int::class.javaPrimitiveType)
-                        methodsToHook.add(m)
-                        logAlways("Found addPreferencesFromResource in $className")
-                    } catch (t: Throwable) {
-                        log("addPreferencesFromResource method not found in $className")
-                    }
-
-                    // 2. Discover obfuscated methods by signature (replaces hardcoded 'bb' and 'bc')
-                    val obfuscatedMethods = findObfuscatedPreferenceMethod(clazz, preferenceGroupClass)
-                    for (m in obfuscatedMethods) {
-                        methodsToHook.add(m)
-                        logAlways("Found obfuscated method '${m.name}' in $className")
-                    }
-
-                    if (methodsToHook.isEmpty()) {
-                        logAlways("No methods found to hook in $className")
-                        continue
-                    }
-
-                    val methodHook = object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            try {
-                                val fragment = param.thisObject
-                                val fragmentClassName = fragment.javaClass.name
-                                log("afterHookedMethod called for $fragmentClassName")
-
-                                val screen = if (param.args.size >= 2 && preferenceGroupClass?.isInstance(param.args[1]) == true) {
-                                    log("Using param.args[1] as PreferenceScreen")
-                                    param.args[1]
-                                } else {
-                                    prefUI.getPreferenceScreen(fragment, classLoader)
-                                }
-
-                                log("screen for $fragmentClassName: $screen")
-                                val context = prefUI.getFragmentContext(fragment)
-                                log("context for $fragmentClassName: $context")
-                                if (screen == null || context == null) return
-
-                                fun logPreferenceGroup(group: Any, indent: String) {
-                                    try {
-                                        val count = prefUI.getPreferenceCount(group)
-                                        log("${indent}logPreferenceGroup count=$count")
-                                        for (i in 0 until count) {
-                                            val pref = prefUI.getPreference(group, i) ?: continue
-                                            val key = prefUI.getPreferenceKey(pref)
-                                            val title = try {
-                                                XposedHelpers.callMethod(pref, "getTitle")
-                                            } catch (t: Throwable) {
-                                                try {
-                                                    XposedHelpers.callMethod(pref, "v")
-                                                } catch (e: Throwable) {
-                                                    log("getTitle and fallback 'v' both failed: ${e.message}")
-                                                    null
-                                                }
-                                            }?.toString()
-                                            log("${indent}Pref: key=$key, title=$title")
-
-                                            if (preferenceGroupClass?.isInstance(pref) == true) {
-                                                logPreferenceGroup(pref, "$indent  ")
-                                            }
-                                        }
-                                    } catch (e: Throwable) {
-                                        log("Error in logPreferenceGroup: ${e.message}")
-                                    }
-                                }
-                                logPreferenceGroup(screen, "  ")
-
-                                val hasLanguages = prefUI.findPreference(screen, "pref_key_languages") != null
-                                val hasTheme = prefUI.findPreference(screen, "pref_key_theme") != null
-                                val isMainSettings = hasLanguages || hasTheme ||
-                                    fragmentClassName.contains("SettingsActivity") ||
-                                    fragmentClassName.contains("PreferenceHeaderFragment") ||
-                                    fragmentClassName.contains("Header")
-
-                                log("isMainSettings=$isMainSettings, hasLanguages=$hasLanguages, hasTheme=$hasTheme")
-                                val alreadyInjected = prefUI.findPreference(screen, "keyflux_enable_multilingual") != null
-                                log("alreadyInjected=$alreadyInjected")
-
-                                if (isMainSettings && !alreadyInjected) {
-                                    injectKeyFluxSettings(screen, context, classLoader, preferenceGroupClass)
-                                }
-                            } catch (t: Throwable) {
-                                log("Error injecting KeyFlux settings entry: ${t.message}")
-                            }
-                        }
-                    }
-
-                    for (method in methodsToHook) {
-                        try {
-                            XposedBridge.hookMethod(method, methodHook)
-                            log("Hooked method ${method.name} in $className")
-                            preferenceHooksApplied = true
-                        } catch (t: Throwable) {
-                            log("Failed to hook method ${method.name} in $className: ${t.message}")
-                        }
-                    }
-                } catch (t: Throwable) {
-                    log("Failed to hook $className: ${t.message}")
-                }
-            }
-        } catch (t: Throwable) {
-            log("Failed to hook PreferenceFragmentCompat: ${t.message}")
-        }
-    }
-
-    // --- Settings injection (extracted from hookPreferenceFragments) ---
-
-    private fun injectKeyFluxSettings(
-        screen: Any,
-        context: Context,
-        classLoader: ClassLoader,
-        preferenceGroupClass: Class<*>?
-    ) {
-        val preferenceClass = XposedHelpers.findClass("androidx.preference.Preference", classLoader)
-        val switchPrefClass = try {
-            XposedHelpers.findClass("androidx.preference.SwitchPreferenceCompat", classLoader)
-        } catch (e: Throwable) {
-            XposedHelpers.findClass("androidx.preference.SwitchPreference", classLoader)
-        }
-
-        var listenerField: java.lang.reflect.Field? = null
-        val listenerInterface = try {
-            val interfaceFields = preferenceClass.declaredFields.filter { it.type.isInterface }
-            val candidateFields = interfaceFields.filter { f ->
-                val ifaceMethods = f.type.declaredMethods
-                ifaceMethods.size == 1 && ifaceMethods[0].parameterTypes.size == 2 && ifaceMethods[0].returnType == Boolean::class.javaPrimitiveType
-            }
-            if (candidateFields.isNotEmpty()) {
-                listenerField = candidateFields[0]
-                listenerField.isAccessible = true
-                candidateFields[0].type
-            } else throw Exception("Listener field not found")
-        } catch (e: Throwable) {
-            log("Failed to dynamically find listenerInterface: ${e.message}")
-            try {
-                listenerField = preferenceClass.getDeclaredField("n")
-                listenerField.isAccessible = true
-                listenerField.type
-            } catch (ex: Throwable) {
-                try {
-                    XposedHelpers.findClass("androidx.preference.Preference\$OnPreferenceChangeListener", classLoader)
-                } catch (ex2: Throwable) {
-                    XposedHelpers.findClass("defpackage.bzf", classLoader)
-                }
-            }
-        }
-        var clickListenerField: java.lang.reflect.Field? = null
-        val clickListenerInterface = try {
-            val interfaceFields = preferenceClass.declaredFields.filter { it.type.isInterface }
-            val candidateFields = interfaceFields.filter { f ->
-                val ifaceMethods = f.type.declaredMethods
-                ifaceMethods.size == 1 && ifaceMethods[0].parameterTypes.size == 1 && ifaceMethods[0].returnType == Boolean::class.javaPrimitiveType
-            }
-            if (candidateFields.isNotEmpty()) {
-                clickListenerField = candidateFields[0]
-                clickListenerField.isAccessible = true
-                candidateFields[0].type
-            } else throw Exception("Click listener field not found")
-        } catch (e: Throwable) {
-            try {
-                clickListenerField = preferenceClass.getDeclaredField("o")
-                clickListenerField.isAccessible = true
-                clickListenerField.type
-            } catch (ex: Throwable) {
-                try {
-                    XposedHelpers.findClass("androidx.preference.Preference\$OnPreferenceClickListener", classLoader)
-                } catch (ex2: Throwable) {
-                    XposedHelpers.findClass("defpackage.bzg", classLoader)
-                }
-            }
-        }
-
-        fun checkCompatibilityAndDisable(pref: Any, key: String) {
-            val isClipboardFeature = key == "keyflux_secure_clipboard" || 
-                                     key == "keyflux_clip_days" || 
-                                     key == "keyflux_clip_size" ||
-                                     key == "keyflux_enable_clipboard_chips"
-            val isThemeFeature = key == "keyflux_enable_amoled"
-            
-            val isFlagsFeature = key == "keyflux_enable_ai" ||
-                                 key == "keyflux_enable_grammar" ||
-                                 key == "keyflux_enable_multilingual" ||
-                                 key == "keyflux_enable_floating" ||
-                                 key == "keyflux_enable_access_point" ||
-                                 key == "keyflux_metered_downloads" ||
-                                 key == "keyflux_enable_inline_suggestions" ||
-                                 key == "keyflux_enable_proactive_emoji" ||
-                                 key == "keyflux_enable_tflite_engine" ||
-                                 key == "keyflux_enable_fast_access"
-
-            if (isClipboardFeature && failedHooks.contains("ClipboardHooker")) {
-                prefUI.setPreferenceEnabled(pref, false)
-                prefUI.setPreferenceSummary(pref, Localization.getString("keyflux_feature_unavailable_clipboard"))
-            } else if (isThemeFeature && failedHooks.contains("ThemeHooker")) {
-                prefUI.setPreferenceEnabled(pref, false)
-                prefUI.setPreferenceSummary(pref, Localization.getString("keyflux_feature_unavailable_theme"))
-            } else if (isFlagsFeature && (failedHooks.contains("FlagsManager") || failedHooks.contains("DexKitBridge"))) {
-                prefUI.setPreferenceEnabled(pref, false)
-                prefUI.setPreferenceSummary(pref, Localization.getString("keyflux_feature_unavailable_flags"))
-            }
-        }
-
-        fun createSwitch(key: String, defaultValue: Boolean): Any {
-            val switchPref = XposedHelpers.newInstance(switchPrefClass, context)
-            val title = Localization.getString(key + "_title")
-            val summary = Localization.getString(key + "_summary")
-            prefUI.setPreferenceKey(switchPref, key)
-            prefUI.setPreferenceTitle(switchPref, title)
-            prefUI.setPreferenceSummary(switchPref, summary)
-            prefUI.setPreferenceChecked(switchPref, prefsMap[key] as? Boolean ?: defaultValue)
-            try {
-                XposedHelpers.callMethod(switchPref, "setPersistent", false)
-            } catch (e: Throwable) {
-                log("Failed to setPersistent(false) on switchPref: ${e.message}")
-            }
-
-            val listenerProxy = java.lang.reflect.Proxy.newProxyInstance(classLoader, arrayOf(listenerInterface)) { _, method, args ->
-                if (method.declaringClass == Any::class.java) {
-                    when (method.name) {
-                        "toString" -> "KeyFluxOnPreferenceChangeListenerProxy"
-                        "hashCode" -> 12345
-                        "equals" -> args[0] === this
-                        else -> null
-                    }
-                } else {
-                    val newValue = if (args.size == 1) args[0] else args[1]
-                    val isChecked = newValue as Boolean
-                    savePreferenceToProvider(context, key, isChecked)
-                    prefsMap[key] = isChecked
-                    true
-                }
-            }
-            if (listenerField != null) {
-                try {
-                    listenerField!!.set(switchPref, listenerProxy)
-                    log("setOnPreferenceChangeListener set via field ${listenerField!!.name}")
-                } catch (e: Throwable) {
-                    prefUI.setOnPreferenceChangeListener(switchPref, listenerProxy)
-                }
-            } else {
-                prefUI.setOnPreferenceChangeListener(switchPref, listenerProxy)
-            }
-            checkCompatibilityAndDisable(switchPref, key)
-            return switchPref
-        }
-
-        fun createInputPref(key: String, defaultValue: String, isNumeric: Boolean): Any {
-            val inputPref = XposedHelpers.newInstance(preferenceClass, context)
-            val title = Localization.getString(key + "_title")
-            val summaryTemplate = Localization.getString(key + "_summary")
-            prefUI.setPreferenceKey(inputPref, key)
-            prefUI.setPreferenceTitle(inputPref, title)
-            try {
-                XposedHelpers.callMethod(inputPref, "setPersistent", false)
-            } catch (e: Throwable) {
-                log("Failed to setPersistent(false) on inputPref: ${e.message}")
-            }
-            val getVal = { (prefsMap[key] as? Number)?.toString() ?: (prefsMap[key] as? String) ?: defaultValue }
-            val getDisplayVal = {
-                val raw = prefsMap[key] ?: defaultValue
-                if (key == "clip_days") {
-                    val daysInt = (raw as? Number)?.toInt() ?: raw.toString().toIntOrNull() ?: 3
-                    if (daysInt <= 0) {
-                        Localization.getString("forever")
-                    } else {
-                        "$daysInt " + Localization.getString("days")
-                    }
-                } else {
-                    raw.toString()
-                }
-            }
-            prefUI.setPreferenceSummary(inputPref, try { summaryTemplate.format(getDisplayVal()) } catch (e: Exception) { summaryTemplate })
-
-            val clickListenerProxy = java.lang.reflect.Proxy.newProxyInstance(classLoader, arrayOf(clickListenerInterface)) { _, method, args ->
-                if (method.declaringClass == Any::class.java) {
-                    when (method.name) {
-                        "toString" -> "KeyFluxOnPreferenceClickListenerProxy"
-                        "hashCode" -> 54321
-                        "equals" -> args[0] === this
-                        else -> null
-                    }
-                } else {
-                    val activity = context as? android.app.Activity ?: return@newProxyInstance true
-                    val editText = android.widget.EditText(activity).apply { setText(getVal()); if (isNumeric) inputType = android.text.InputType.TYPE_CLASS_NUMBER }
-                    android.app.AlertDialog.Builder(activity).setTitle(title).setView(editText)
-                        .setPositiveButton(android.R.string.ok) { _, _ ->
-                            val text = editText.text.toString()
-                            val v: Any = if (isNumeric) text.toIntOrNull() ?: defaultValue.toInt() else text
-                            savePreferenceToProvider(context, key, v); prefsMap[key] = v
-                            prefUI.setPreferenceSummary(inputPref, try { summaryTemplate.format(getDisplayVal()) } catch (e: Exception) { summaryTemplate })
-                        }.setNegativeButton(android.R.string.cancel, null).show()
-                    true
-                }
-            }
-            if (clickListenerField != null) {
-                try {
-                    clickListenerField!!.set(inputPref, clickListenerProxy)
-                    log("setOnPreferenceClickListener set via field ${clickListenerField!!.name}")
-                } catch (e: Throwable) {
-                    prefUI.setOnPreferenceClickListener(inputPref, clickListenerProxy)
-                }
-            } else {
-                prefUI.setOnPreferenceClickListener(inputPref, clickListenerProxy)
-            }
-            checkCompatibilityAndDisable(inputPref, key)
-            return inputPref
-        }
-
-        val targetToNewPrefs = mutableMapOf<Any, MutableList<Any>>()
-        val bottomPrefs = mutableListOf<Any>()
-
-        fun insertPreferenceAfter(targetKey: String, newPref: Any): Boolean {
-            try {
-                val targetPref = prefUI.findPreference(screen, targetKey)
-                if (targetPref != null) {
-                    try {
-                        val getIconMethod = targetPref.javaClass.methods.firstOrNull {
-                            it.returnType == android.graphics.drawable.Drawable::class.java && it.parameterTypes.isEmpty()
-                        }
-                        if (getIconMethod != null) {
-                            val icon = getIconMethod.invoke(targetPref) as? android.graphics.drawable.Drawable
-                            if (icon != null) {
-                                val setIconMethod = newPref.javaClass.methods.firstOrNull {
-                                    it.parameterTypes.size == 1 && it.parameterTypes[0] == android.graphics.drawable.Drawable::class.java
-                                }
-                                setIconMethod?.invoke(newPref, icon)
-                            }
-                        }
-                    } catch (e: Throwable) {
-                        log("Failed to copy icon: ${e.message}")
-                    }
-
-                    prefUI.addPreference(screen, newPref)
-                    targetToNewPrefs.getOrPut(targetPref) { mutableListOf() }.add(newPref)
-                    return true
-                }
-            } catch (t: Throwable) {
-                log("Failed to insert preference after $targetKey: ${t.message}")
-            }
-            prefUI.addPreference(screen, newPref)
-            bottomPrefs.add(newPref)
-            return false
-        }
-
-        if (failedHooks.isNotEmpty()) {
-            val warningPref = XposedHelpers.newInstance(preferenceClass, context)
-            prefUI.setPreferenceKey(warningPref, "keyflux_failed_hooks_warning")
-            prefUI.setPreferenceTitle(warningPref, Localization.getString("keyflux_warning_failed_hooks_title"))
-            val failedListStr = failedHooks.joinToString(", ")
-            val summaryTemplate = Localization.getString("keyflux_warning_failed_hooks_summary")
-            val summaryText = try { summaryTemplate.format(failedListStr) } catch (e: Exception) { summaryTemplate }
-            prefUI.setPreferenceSummary(warningPref, summaryText)
-            prefUI.setPreferenceEnabled(warningPref, false)
-            insertPreferenceAfter("settings_header_language", warningPref)
-        }
-
-        insertPreferenceAfter("settings_header_language", createSwitch("keyflux_enable_multilingual", false))
-        insertPreferenceAfter("settings_header_preferences", createSwitch("keyflux_metered_downloads", false))
-        insertPreferenceAfter("settings_header_preferences", createSwitch("keyflux_enable_floating", false))
-        insertPreferenceAfter("settings_header_theme", createSwitch("keyflux_enable_access_point", false))
-        insertPreferenceAfter("settings_header_theme", createSwitch("keyflux_enable_amoled", false))
-        insertPreferenceAfter("settings_header_correction", createSwitch("keyflux_enable_grammar", false))
-        insertPreferenceAfter("settings_header_correction", createSwitch("keyflux_enable_ai", false))
-        insertPreferenceAfter("settings_header_clipboard", createInputPref("keyflux_clip_days", "3", true))
-        insertPreferenceAfter("settings_header_clipboard", createInputPref("keyflux_clip_size", "10", true))
-        insertPreferenceAfter("settings_header_clipboard", createSwitch("keyflux_secure_clipboard", false))
-        insertPreferenceAfter("settings_header_expression", createSwitch("keyflux_enable_emoji_kitchen", false))
-        insertPreferenceAfter("settings_header_privacy", createSwitch("keyflux_force_incognito", false))
-        insertPreferenceAfter("settings_header_privacy", createSwitch("keyflux_enable_privacy", false))
-
-        val forceStopPref = XposedHelpers.newInstance(preferenceClass, context)
-        prefUI.setPreferenceKey(forceStopPref, "keyflux_force_stop_btn")
-        prefUI.setPreferenceTitle(forceStopPref, Localization.getString("force_stop_title"))
-        prefUI.setPreferenceSummary(forceStopPref, Localization.getString("force_stop_summary"))
-        val forceStopClickProxy = java.lang.reflect.Proxy.newProxyInstance(classLoader, arrayOf(clickListenerInterface)) { _, method, args ->
-            if (method.declaringClass == Any::class.java) {
-                when (method.name) {
-                    "toString" -> "KeyFluxForceStopClickListenerProxy"
-                    "hashCode" -> 99999
-                    "equals" -> args[0] === this
-                    else -> null
-                }
-            } else {
-                try { context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(android.net.Uri.parse("package:${PluginEntry.PACKAGE_NAME}"))) } catch (e: Exception) { log("Failed to open app settings: ${e.message}") }
-                true
-            }
-        }
-        if (clickListenerField != null) {
-            try {
-                clickListenerField!!.set(forceStopPref, forceStopClickProxy)
-            } catch (e: Throwable) {
-                prefUI.setOnPreferenceClickListener(forceStopPref, forceStopClickProxy)
-            }
-        } else {
-            prefUI.setOnPreferenceClickListener(forceStopPref, forceStopClickProxy)
-        }
-
-        insertPreferenceAfter("settings_header_help_and_feedback", forceStopPref)
-        insertPreferenceAfter("settings_header_help_and_feedback", createSwitch("keyflux_log_switch", false))
-
-        // Experimental Features
-        try {
-            val prefCategoryClass = try {
-                XposedHelpers.findClass("androidx.preference.PreferenceCategory", classLoader)
-            } catch (e: Throwable) {
-                XposedHelpers.findClass("android.support.v7.preference.PreferenceCategory", classLoader)
-            }
-            val expCategory = XposedHelpers.newInstance(prefCategoryClass, context)
-            prefUI.setPreferenceKey(expCategory, "keyflux_settings_header_experimental")
-            prefUI.setPreferenceTitle(expCategory, Localization.getString("keyflux_settings_header_experimental_title"))
-            bottomPrefs.add(expCategory)
-            bottomPrefs.add(createSwitch("keyflux_enable_inline_suggestions", false))
-            bottomPrefs.add(createSwitch("keyflux_enable_proactive_emoji", false))
-            bottomPrefs.add(createSwitch("keyflux_enable_clipboard_chips", false))
-            bottomPrefs.add(createSwitch("keyflux_enable_tflite_engine", false))
-            bottomPrefs.add(createSwitch("keyflux_enable_fast_access", false))
-        } catch (t: Throwable) {
-            log("Failed to create experimental category: ${t.message}")
-        }
-
-        // Now reorder
-        try {
-            var currentList: MutableList<Any>? = null
-            val count = prefUI.getPreferenceCount(screen)
-
-            var currentClass: Class<*>? = screen.javaClass
-            while (currentClass != null) {
-                for (field in currentClass.declaredFields) {
-                    if (java.util.List::class.java.isAssignableFrom(field.type)) {
-                        field.isAccessible = true
-                        val list = field.get(screen) as? MutableList<Any>
-                        if (list != null && list.size == count && count > 0) {
-                            currentList = list
-                            break
-                        }
-                    }
-                }
-                if (currentList != null) break
-                currentClass = currentClass.superclass
-            }
-
-            if (currentList != null) {
-                val newPrefsSet = targetToNewPrefs.values.flatten().toSet() + bottomPrefs.toSet()
-                val originalPrefs = currentList.filter { it !in newPrefsSet }
-
-                val orderedList = mutableListOf<Any>()
-                for (pref in originalPrefs) {
-                    orderedList.add(pref)
-                    targetToNewPrefs[pref]?.let { orderedList.addAll(it) }
-                }
-                orderedList.addAll(bottomPrefs)
-
-                currentList.clear()
-                currentList.addAll(orderedList)
-
-                // Discover mOrder field dynamically
-                var mOrderField: java.lang.reflect.Field? = null
-                try {
-                    val pref0 = originalPrefs.getOrNull(0)
-                    val pref1 = originalPrefs.getOrNull(1)
-                    if (pref0 != null && pref1 != null) {
-                        var clazz: Class<*>? = pref0.javaClass
-                        while (clazz != null) {
-                            for (field in clazz.declaredFields) {
-                                if (field.type == Int::class.javaPrimitiveType) {
-                                    field.isAccessible = true
-                                    val val0 = field.getInt(pref0)
-                                    val val1 = field.getInt(pref1)
-                                    if (val0 < 1000 && val1 < 1000 && val1 > val0) {
-                                        mOrderField = field
-                                        break
-                                    }
-                                }
-                            }
-                            if (mOrderField != null) break
-                            clazz = clazz.superclass
-                        }
-                    }
-                } catch (e: Throwable) {
-                    log("Failed to discover mOrder field: ${e.message}")
-                }
-
-                for ((index, pref) in orderedList.withIndex()) {
-                    try {
-                        XposedHelpers.callMethod(pref, "setOrder", index)
-                    } catch (e: Throwable) {
-                        mOrderField?.setInt(pref, index)
-                    }
-                }
-            }
-        } catch (e: Throwable) {
-            log("Reorder failed: ${e.message}")
+            logAlways("hook setup failed: $tag: ${t.message}")
+            failedHooks.add(tag)
         }
     }
 }
