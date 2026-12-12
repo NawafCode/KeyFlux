@@ -54,6 +54,14 @@ class ClipboardPreferencesTests {
 
     @Test fun `clip days 0 (forever) is accepted`() { assertEquals(0, PreferencesManager.sanitizeNumericInput("keyflux_clip_days", "0")) }
 
+    @Test fun `clip days above max is rejected and runtime value is clamped`() {
+        assertNull(PreferencesManager.sanitizeNumericInput("keyflux_clip_days", "999999"))
+        assertEquals(
+            PreferencesManager.MAX_CLIP_DAYS.toLong() * 86400000L,
+            PreferencesManager.resolveClipboardTextTime(mapOf("keyflux_clip_days" to Int.MAX_VALUE))
+        )
+    }
+
     @Test fun `negative clip days is rejected`() { assertNull(PreferencesManager.sanitizeNumericInput("keyflux_clip_days", "-1")) }
 
     @Test fun `non-numeric input is rejected`() { assertNull(PreferencesManager.sanitizeNumericInput("keyflux_clip_days", "abc")) }

@@ -1,9 +1,7 @@
 package com.keyflux
 
 import android.app.AndroidAppHelper
-import android.app.Application
 import android.content.Context
-import android.content.res.Resources
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -53,14 +51,6 @@ class PluginEntry : IXposedHookLoadPackage {
         val SECTION_ANCHORS: Map<String, List<String>> = SectionProfile.sections.associateWith { section ->
             SectionProfile.names(section)
         }
-
-        // dark surfaces Gboard itself uses, matched by value because the resource
-        // names are obfuscated and change between builds
-        val DARK_GBOARD_SURFACE_COLORS: Set<Int> = setOf(
-            0xFF202124.toInt(), 0xFF131314.toInt(), 0xFF1F1F1F.toInt(),
-            0xFF1C1B1F.toInt(), 0xFF171717.toInt(), 0xFF2C2C2C.toInt(),
-            0xFF303030.toInt(), 0xFF18191A.toInt(), 0xFF282A2D.toInt()
-        )
 
         // Markers only. The old class-name list matched
         // com.google.android.inputmethod.latin.SettingsActivity, which Gboard
@@ -152,9 +142,13 @@ class PluginEntry : IXposedHookLoadPackage {
     @Volatile
     internal var isCurrentFieldSecure: Boolean = false
 
-    // package of the app whose field is focused, set on every onStartInput
+    // package of the app whose field is currently focused; cleared in onFinishInput
     @Volatile
     internal var currentPackage: String? = null
+
+    // most recent non-Gboard app focused, kept for the per-app profile picker
+    @Volatile
+    internal var lastFocusedPackage: String? = null
 
     // per-app overrides, parsed from the JSON pref at startup
     @Volatile
@@ -307,9 +301,6 @@ class PluginEntry : IXposedHookLoadPackage {
                     } ?: return@launch
 
                     val editor = sp.edit()
-                        .putLong("SP_KEY_VERSION", code)
-                        .putInt(SP_KEY_MODULE_VERSION, BuildConfig.VERSION_CODE)
-                        .putInt(SP_KEY_CACHE_SCHEMA, CACHE_SCHEMA)
 
                     if (needReadConfig) {
                         val method = flagsOverride.findReadConfigMethod(bridge)
@@ -344,9 +335,16 @@ class PluginEntry : IXposedHookLoadPackage {
                         if (cronet.isNotEmpty()) NetworkBlocker.hookCronet(this@PluginEntry, classLoader, cronet)
                     }
 
-                    editor.apply()
+                    // Write version stamps only after every stage finishes so a
+                    // mid-pass failure never marks a partial cache as valid.
+                    editor
+                        .putLong("SP_KEY_VERSION", code)
+                        .putInt(SP_KEY_MODULE_VERSION, BuildConfig.VERSION_CODE)
+                        .putInt(SP_KEY_CACHE_SCHEMA, CACHE_SCHEMA)
+                        .apply()
                 } catch (t: Throwable) {
                     logAlways("dexkit stage failed: ${t.message}")
+                    failedHooks.add("DexKitBridge")
                 } finally {
                     try {
                         bridge?.close()
@@ -357,6 +355,7 @@ class PluginEntry : IXposedHookLoadPackage {
             }
         } catch (t: Throwable) {
             logAlways("initializeKeyFlux failed: ${t.message}")
+            failedHooks.add("Init")
         }
     }
 
@@ -412,13 +411,13 @@ class PluginEntry : IXposedHookLoadPackage {
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
                             try {
-                                if (!isInitialized.compareAndSet(false, true)) return
-
                                 val context = try {
                                     AndroidAppHelper.currentApplication()
                                 } catch (t: Throwable) {
                                     null
                                 } ?: param.args[0] as? Context ?: return
+
+                                if (!isInitialized.compareAndSet(false, true)) return
 
                                 logAlways("context from $label")
                                 initializeKeyFlux(context, classLoader)
@@ -434,24 +433,6 @@ class PluginEntry : IXposedHookLoadPackage {
 
         install("android.content.ContextWrapper", "attachBaseContext", "ContextWrapper#attachBaseContext")
         install("android.app.Application", "attach", "Application#attach")
-    }
-
-    // --- colour override (called from ThemeHooker) ---
-
-    internal fun overrideColor(res: Resources, id: Int, original: Int): Int? {
-        val name = runCatching { res.getResourceEntryName(id) }.getOrNull() ?: return null
-        val pkg = runCatching { res.getResourcePackageName(id) }.getOrNull().orEmpty()
-
-        if (prefs.logSwitch) log("color $pkg/$name = 0x${Integer.toHexString(original)}")
-
-        if (pkg == "android") {
-            val black = name == "colorBackground" || name == "background_dark" ||
-                (name.startsWith("system_surface_container") && !name.contains("high"))
-            if (black) return 0xFF000000.toInt()
-        }
-
-        if (pkg == PACKAGE_NAME && original in DARK_GBOARD_SURFACE_COLORS) return 0xFF000000.toInt()
-        return null
     }
 
     // --- helpers ---

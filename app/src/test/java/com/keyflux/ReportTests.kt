@@ -1,6 +1,7 @@
 package com.keyflux
 
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Test
 import java.util.Locale
 
@@ -9,6 +10,11 @@ import java.util.Locale
 class ReportTests {
 
     private val noHooks = emptySet<String>()
+
+    @Before
+    fun pinLocale() {
+        Locale.setDefault(Locale.ENGLISH)
+    }
 
     private fun state(toggle: String, enabled: Boolean, failed: Set<String> = noHooks) =
         FeatureStatus.stateOf(toggle, enabled, failed, emptySet(), 176125038L)
@@ -155,5 +161,46 @@ class ReportTests {
             "feature_unavailable_flags",
             FeatureStatus.unavailableReasonKey("keyflux_enable_privacy", setOf("FlagsManager"), emptySet(), 176125038L)
         )
+    }
+
+    @Test
+    fun `AMOLED, airplane overloads, and Init failure report NO_HOOK`() {
+        val themeTag = ThemeHooker.hookTags.first()
+        assertEquals(FeatureStatus.State.NO_HOOK, state("keyflux_enable_amoled", true, setOf(themeTag)))
+        assertEquals(
+            "feature_unavailable_theme",
+            FeatureStatus.unavailableReasonKey("keyflux_enable_amoled", setOf(themeTag), emptySet(), 176125038L)
+        )
+        assertEquals(
+            FeatureStatus.State.NO_HOOK,
+            state("keyflux_airplane_mode", true, setOf("AirplaneMode#URL.openConnection(Proxy)"))
+        )
+        assertEquals(
+            FeatureStatus.State.NO_HOOK,
+            state("keyflux_airplane_mode", true, setOf("AirplaneMode#Socket.connect(timeout)"))
+        )
+        assertEquals(FeatureStatus.State.NO_HOOK, state("keyflux_enable_ai", true, setOf("Init")))
+    }
+
+    @Test
+    fun `unlisted build includes dex-scanned missing flags in status items`() {
+        val items = FeatureStatus.items(
+            prefs = mapOf("keyflux_enable_tflite_engine" to true),
+            failedHooks = noHooks,
+            unavailable = setOf("enable_nwp_tflite_engine"),
+            versionCode = 999L
+        ) { it }
+        val tf = items.first { it.toggle == "keyflux_enable_tflite_engine" }
+        assertEquals(FeatureStatus.State.PARTIAL, tf.state)
+        assertEquals(listOf("enable_nwp_tflite_engine"), tf.absent)
+        assertEquals(listOf("enable_emoji_predictor_tflite_engine"), tf.present)
+        assertTrue(tf.note!!.startsWith("missing: "))
+    }
+
+    @Test
+    fun `AMOLED darkenKeepingAlpha preserves alpha channel`() {
+        assertEquals(0xFF000000.toInt(), ThemeHooker.darkenKeepingAlpha(0xFF202124.toInt()))
+        assertEquals(0x80000000.toInt(), ThemeHooker.darkenKeepingAlpha(0x80202124.toInt()))
+        assertEquals(0x00000000, ThemeHooker.darkenKeepingAlpha(0x00202124))
     }
 }

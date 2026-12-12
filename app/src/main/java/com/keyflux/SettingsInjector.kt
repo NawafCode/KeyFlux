@@ -65,6 +65,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             null
         }
 
+        var hookedAny = false
         for (className in listOf(
             "com.google.android.libraries.inputmethod.preferencewidgets.CommonPreferenceFragment",
             "androidx.preference.PreferenceFragmentCompat",
@@ -95,12 +96,13 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
                 }
                 for (method in methods) {
                     XposedBridge.hookMethod(method, hook)
-                    plugin.preferenceHooksApplied = true
+                    hookedAny = true
                 }
             } catch (t: Throwable) {
                 log("hook $className failed: ${t.message}")
             }
         }
+        if (hookedAny) plugin.preferenceHooksApplied = true
     }
 
     private fun onScreenLoaded(
@@ -132,10 +134,10 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         log("screen: headers=${headers.size} marker=$hasMarker injected=$injected " +
             "keyField=${prefUI.rowKeyFieldName}")
         if (!PluginEntry.shouldInjectSettings(hasMarker, injected)) return
-        if (plugin.injectedScreens.add(screen)) {
-            inject(screen, context, classLoader)
-            if (plugin.prefs.logSwitch) log("after inject: ${prefUI.headerKeys(screen).size} keyed rows")
-        }
+        if (screen in plugin.injectedScreens) return
+        inject(screen, context, classLoader)
+        plugin.injectedScreens.add(screen)
+        if (plugin.prefs.logSwitch) log("after inject: ${prefUI.headerKeys(screen).size} keyed rows")
     }
 
     private fun dump(group: Any, indent: String) {
@@ -478,7 +480,11 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
                     PreferenceSpecs.KEY_UPDATE -> createUpdateRow()
                     PreferenceSpecs.KEY_PROFILE_MANAGER -> createProfileManager()
                     PreferenceSpecs.KEY_MACRO_MANAGER -> createMacroManager()
-                    else -> createForceStop()
+                    PreferenceSpecs.KEY_FORCE_STOP -> createForceStop()
+                    else -> {
+                        log("unknown action key: ${item.key}")
+                        continue
+                    }
                 }
             }
             mainRows.add(pref)
@@ -536,7 +542,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         val entries = ArrayList<Pair<String, String>>()
         val seen = HashSet<String>()
 
-        val focused = plugin.currentPackage
+        val focused = plugin.lastFocusedPackage ?: plugin.currentPackage
         if (!focused.isNullOrEmpty() && focused != PluginEntry.PACKAGE_NAME) {
             seen.add(focused)
             val count = plugin.profiles[focused]?.size ?: 0
@@ -644,10 +650,19 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
                 plugin.prefs.savePreference(prefsContext, PerAppProfiles.PREF_KEY, PerAppProfiles.serialize(next))
             }
             .setNeutralButton(Localization.getString("profile_remove")) { _, _ ->
-                val next = plugin.profiles.toMutableMap()
-                next.remove(pkg)
-                plugin.profiles = next
-                plugin.prefs.savePreference(prefsContext, PerAppProfiles.PREF_KEY, PerAppProfiles.serialize(next))
+                android.app.AlertDialog.Builder(activity)
+                    .setTitle(appLabel(activity, pkg))
+                    .setMessage(Localization.getString("profile_delete_confirm"))
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        val next = plugin.profiles.toMutableMap()
+                        next.remove(pkg)
+                        plugin.profiles = next
+                        plugin.prefs.savePreference(
+                            prefsContext, PerAppProfiles.PREF_KEY, PerAppProfiles.serialize(next)
+                        )
+                    }
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .show()
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
@@ -779,14 +794,20 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             Localization.getString("update_latest")
         }
 
-    private fun openUrl(context: Context, url: String): Boolean = try {
-        context.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        true
-    } catch (t: Throwable) {
-        log("open $url failed: ${t.message}")
-        false
+    private fun openUrl(context: Context, url: String): Boolean {
+        if (!UpdateChecker.isSafeUrl(url)) {
+            log("blocked non-https url")
+            return false
+        }
+        return try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            true
+        } catch (t: Throwable) {
+            log("open $url failed: ${t.message}")
+            false
+        }
     }
 
     private fun showReport(context: Context, title: String, text: String) {

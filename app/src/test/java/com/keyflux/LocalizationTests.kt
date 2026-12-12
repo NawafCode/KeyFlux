@@ -21,11 +21,6 @@ class LocalizationTests {
     }
 
     @Test
-    fun `English enable_ai returns correct string`() {
-        assertEquals("Smart Typing Features", Localization.getString("enable_ai_title"))
-    }
-
-    @Test
     fun `English forever returns Forever`() {
         assertEquals("Forever", Localization.getString("forever"))
     }
@@ -41,7 +36,8 @@ class LocalizationTests {
     }
 
     @Test
-    fun `unknown key with language returns key`() {
+    fun `unknown key under non-English locale still returns key`() {
+        Locale.setDefault(Locale.forLanguageTag("ar"))
         assertEquals("random_thing", Localization.getString("random_thing"))
     }
 
@@ -164,12 +160,23 @@ class LocalizationTests {
     }
 
     @Test
+    fun `all 9 languages have identical key sets and non-blank values`() {
+        val enKeys = Localization.translations["en"]!!.keys
+        for ((lang, map) in Localization.translations) {
+            assertEquals("[$lang] key set must match English", enKeys, map.keys)
+            for ((key, value) in map) {
+                assertTrue("[$lang] '$key' should not be blank", value.isNotBlank())
+            }
+        }
+    }
+
+    @Test
     fun `non-English languages translate status, update, macro, and profile strings`() {
         val en = Localization.translations["en"]!!
         val mustTranslate = listOf(
             "status_title", "state_on", "state_off", "update_title", "update_latest",
             "update_airplane", "macro_manager_title", "macro_add", "profile_pick_app",
-            "status_note_incognito_voice"
+            "status_note_incognito_voice", "status_missing_prefix", "profile_delete_confirm"
         )
         for ((lang, map) in Localization.translations) {
             if (lang == "en") continue

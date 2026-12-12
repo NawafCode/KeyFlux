@@ -41,4 +41,26 @@ class UpdateCheckerTests {
     fun `repo is the upstream one`() {
         assertEquals("NawafCode/KeyFlux", UpdateChecker.REPO)
     }
+
+    @Test
+    fun `isSafeUrl allows only https urls`() {
+        assertTrue(UpdateChecker.isSafeUrl("https://github.com/NawafCode/KeyFlux/releases"))
+        assertFalse(UpdateChecker.isSafeUrl("http://github.com/NawafCode/KeyFlux"))
+        assertFalse(UpdateChecker.isSafeUrl("javascript:alert(1)"))
+        assertFalse(UpdateChecker.isSafeUrl("intent://foo"))
+        assertFalse(UpdateChecker.isSafeUrl(""))
+        assertFalse(UpdateChecker.isSafeUrl(null))
+    }
+
+    @Test
+    fun `readBounded caps response size`() {
+        val ok = UpdateChecker.readBounded("hello".byteInputStream(), maxBytes = 10)
+        assertEquals("hello", ok)
+        try {
+            UpdateChecker.readBounded("x".repeat(20).byteInputStream(), maxBytes = 10)
+            fail("expected oversized stream to fail")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message!!.contains("too large"))
+        }
+    }
 }

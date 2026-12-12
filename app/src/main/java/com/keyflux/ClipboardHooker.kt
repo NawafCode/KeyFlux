@@ -10,6 +10,7 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.XposedHelpers.findAndHookMethod
 import org.luckypray.dexkit.DexKitBridge
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Clipboard: rewrite Gboard's own query (history size and retention window) and
 // keep secrets out of it.
@@ -33,8 +34,8 @@ object ClipboardHooker {
     @Volatile
     private var providerName: String? = null
 
-    @Volatile
-    internal var retentionHooked: Boolean = false
+    private val retentionHookedFlag = AtomicBoolean(false)
+    internal val retentionHooked: Boolean get() = retentionHookedFlag.get()
 
     data class QueryRewrite(
         val selection: String?,
@@ -142,10 +143,10 @@ object ClipboardHooker {
 
         // Try the unobfuscated provider names first to avoid opening DexKit at all.
         val provider = findKnownProvider(classLoader) { plugin.log(it) }
-        if (provider != null) {
+        if (provider != null && retentionHookedFlag.compareAndSet(false, true)) {
             hookProvider(plugin, classLoader, provider)
-            if (!plugin.failedHooks.contains("ClipboardContentProvider#query")) {
-                retentionHooked = true
+            if (plugin.failedHooks.contains("ClipboardContentProvider#query")) {
+                retentionHookedFlag.set(false)
             }
         }
     }
@@ -153,33 +154,29 @@ object ClipboardHooker {
     // Called from PluginEntry once the cached or freshly scanned provider class
     // name is ready, only when the fast known-name path did not hook retention.
     internal fun finishRetention(plugin: PluginEntry, classLoader: ClassLoader, className: String?) {
-        if (retentionHooked) return
+        if (retentionHookedFlag.get()) return
         if (!className.isNullOrEmpty()) {
             val provider = try {
                 XposedHelpers.findClass(className, classLoader).takeIf(::isProvider)
             } catch (t: Throwable) {
                 null
             }
-            if (provider != null) {
+            if (provider != null && retentionHookedFlag.compareAndSet(false, true)) {
                 providerName = className
                 hookProvider(plugin, classLoader, provider)
-                if (!plugin.failedHooks.contains("ClipboardContentProvider#query")) {
-                    retentionHooked = true
-                    return
-                }
+                if (!plugin.failedHooks.contains("ClipboardContentProvider#query")) return
+                retentionHookedFlag.set(false)
             }
         }
         installFallbackRetention(plugin, classLoader)
     }
 
     private fun installFallbackRetention(plugin: PluginEntry, classLoader: ClassLoader) {
-        if (retentionHooked) return
+        if (!retentionHookedFlag.compareAndSet(false, true)) return
         plugin.logAlways("no provider, using ContentResolver hooks")
         hookContentResolver(plugin, classLoader)
-        if (!plugin.failedHooks.contains("ContentResolver#query")) {
-            retentionHooked = true
-            return
-        }
+        if (!plugin.failedHooks.contains("ContentResolver#query")) return
+        retentionHookedFlag.set(false)
         plugin.logAlways("retention off (${CompatibilityManager.manufacturer} " +
             "${android.os.Build.MODEL}, Android ${CompatibilityManager.androidVersion})")
         plugin.failedHooks.add("ClipboardHooker")
@@ -477,9 +474,9 @@ object ClipboardHooker {
             findAndHookMethod(provider, "onCreate", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
+                        val context = XposedHelpers.callMethod(param.thisObject, "getContext") as? Context ?: return
                         if (!PluginEntry.isInitialized.compareAndSet(false, true)) return
                         plugin.logAlways("context from provider#onCreate")
-                        val context = XposedHelpers.callMethod(param.thisObject, "getContext") as? Context ?: return
                         plugin.initializeKeyFlux(context, cl)
                     } catch (t: Throwable) {
                         plugin.logAlways("provider#onCreate: ${t.message}")
@@ -539,6 +536,10 @@ object ClipboardHooker {
                         try {
                             val info = param.args[0] as? android.view.inputmethod.EditorInfo ?: return
                             plugin.currentPackage = info.packageName
+                            if (!info.packageName.isNullOrEmpty() && info.packageName != PluginEntry.PACKAGE_NAME) {
+                                plugin.lastFocusedPackage = info.packageName
+                            }
+                            TextMacroHooker.clearUndo()
                             val type = info.inputType
                             val cls = type and android.text.InputType.TYPE_MASK_CLASS
                             val variation = type and android.text.InputType.TYPE_MASK_VARIATION
@@ -568,8 +569,9 @@ object ClipboardHooker {
             findAndHookMethod("android.inputmethodservice.InputMethodService", cl, "onFinishInput",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        // otherwise the next field inherits "secure"
+                        // otherwise the next field inherits "secure" or the previous app's profile
                         plugin.isCurrentFieldSecure = false
+                        plugin.currentPackage = null
                     }
                 })
         }

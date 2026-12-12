@@ -319,6 +319,21 @@ class FlagOverrideBehaviorTests {
         assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_logging_for_emoji_search_query", prefs))
     }
 
+    @Test fun `privacy flags win even over a per-app override`() {
+        val prefs = mapOf("keyflux_enable_privacy" to true)
+        val perApp: (String) -> Boolean? = { flag ->
+            when (flag) {
+                "always_log_speed_stats" -> true
+                "disable_correction_storage" -> false
+                "enable_ai_core_llm" -> true
+                else -> null
+            }
+        }
+        assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("always_log_speed_stats", prefs, perApp = perApp))
+        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("disable_correction_storage", prefs, perApp = perApp))
+        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_ai_core_llm", prefs, perApp = perApp))
+    }
+
     @Test fun `flags outside all feature lists return null even when features enabled`() {
         val prefs = mapOf(
             "keyflux_enable_ai" to true,

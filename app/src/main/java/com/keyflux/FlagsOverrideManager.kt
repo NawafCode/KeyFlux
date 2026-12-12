@@ -57,15 +57,15 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
             val on: Any = if (listFlag) "*" else true
             val off: Any = if (listFlag) "" else false
 
-            perApp?.invoke(name)?.let { forced -> return if (forced) on else off }
-
             if (name in FlagCatalog.clipboardDefaultDisabledFlags) return off
 
-            // privacy wins over any feature toggle
+            // privacy wins over every feature toggle and per-app profile
             if (prefs["keyflux_enable_privacy"] == true) {
                 if (name in FlagCatalog.privacyTrueFlags) return on
                 if (name in FlagCatalog.privacyFalseFlags) return off
             }
+
+            perApp?.invoke(name)?.let { forced -> return if (forced) on else off }
 
             for ((key, flags) in FlagCatalog.featureFlags) {
                 if (prefs[key] == true && name in flags) return on

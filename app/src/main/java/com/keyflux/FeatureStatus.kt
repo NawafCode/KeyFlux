@@ -32,7 +32,7 @@ internal object FeatureStatus {
         "keyflux_clip_days" to setOf("ClipboardHooker", "ContentResolver#query"),
         "keyflux_clip_size" to setOf("ClipboardHooker", "ContentResolver#query"),
         "keyflux_secure_clipboard" to setOf("ClipboardManager#getPrimaryClip"),
-        "keyflux_enable_amoled" to setOf("ThemeHooker"),
+        "keyflux_enable_amoled" to (setOf("ThemeHooker") + ThemeHooker.hookTags),
         "keyflux_enable_date_macro" to setOf("InputConnection"),
         "keyflux_enable_macros" to setOf("InputConnection"),
         "keyflux_paste_sanitize" to setOf("InputConnection"),
@@ -41,7 +41,9 @@ internal object FeatureStatus {
             "AirplaneMode",
             "NetworkBlocker",
             "AirplaneMode#URL.openConnection",
-            "AirplaneMode#Socket.connect"
+            "AirplaneMode#URL.openConnection(Proxy)",
+            "AirplaneMode#Socket.connect",
+            "AirplaneMode#Socket.connect(timeout)"
         ),
         "keyflux_block_telemetry" to setOf("TelemetryHooker")
     )
@@ -80,8 +82,10 @@ internal object FeatureStatus {
                 "feature_unavailable_clipboard"
             toggle == "keyflux_secure_clipboard" && "ClipboardManager#getPrimaryClip" in failedHooks ->
                 "feature_unavailable_clipboard"
-            toggle == "keyflux_enable_amoled" && "ThemeHooker" in failedHooks ->
+            toggle == "keyflux_enable_amoled" && dependentHooks[toggle].orEmpty().any { it in failedHooks } ->
                 "feature_unavailable_theme"
+            "Init" in failedHooks ->
+                "state_nohook"
             flags.isNotEmpty() && ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) ->
                 "feature_unavailable_flags"
             flags.isNotEmpty() && !VersionCatalog.toggleAvailable(toggle, versionCode) ->
@@ -103,6 +107,7 @@ internal object FeatureStatus {
         unavailable: Set<String>,
         versionCode: Long
     ): State {
+        if ("Init" in failedHooks) return State.NO_HOOK
         val flags = flagsFor(toggle)
         if (flags.isNotEmpty()) {
             if ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) return State.NO_HOOK
@@ -138,18 +143,14 @@ internal object FeatureStatus {
             // Number settings (retention days/size) apply their defaults whenever hooked.
             val enabled = if (key in numberKeys) true else (prefs[key] as? Boolean ?: defaults[key] ?: false)
             val flags = flagsFor(key)
-            // Only a known build can say which of its flags are gone; on an
-            // unlisted build the scan is the only source (see VersionCatalog).
-            val absent = VersionCatalog.absentFlags(key, versionCode)
+            val absent = (VersionCatalog.absentFlags(key, versionCode) + flags.filter { it in unavailable }).distinct()
             Item(
                 toggle = key,
                 title = title(key),
                 state = stateOf(key, enabled, failedHooks, unavailable, versionCode),
                 present = flags - absent.toSet(),
                 absent = absent,
-                // Only the profile's own names: a scan hit may be a transitive
-                // name shared with another feature, so it is not shown here.
-                note = if (absent.isEmpty()) null else "missing: " + absent.joinToString(", "),
+                note = if (absent.isEmpty()) null else Localization.getString("status_missing_prefix") + absent.joinToString(", "),
                 caveat = reachNote(key) { Localization.getString(it) }
             )
         }

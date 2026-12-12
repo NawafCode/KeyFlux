@@ -23,11 +23,16 @@ object TextMacroHooker {
 
     const val PREF_DATE_MACRO = "keyflux_enable_date_macro"
     const val TRIGGER = ".date"
+    private const val MAX_EXPANSION = 4096
 
-    private class Wrapped(val original: InputConnection, val proxy: InputConnection)
+    private class Wrapped(val original: InputConnection, val proxy: InputConnection, val handler: Handler)
 
     @Volatile
     private var cached: Wrapped? = null
+
+    internal fun clearUndo() {
+        cached?.handler?.clearUndo()
+    }
 
     fun initGboard(plugin: PluginEntry, classLoader: ClassLoader) {
         try {
@@ -37,27 +42,32 @@ object TextMacroHooker {
                 "getCurrentInputConnection",
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val real = param.result as? InputConnection ?: return
+                        try {
+                            val real = param.result as? InputConnection ?: return
 
-                        // never wrap a wrapper
-                        if (Proxy.isProxyClass(real.javaClass) &&
-                            Proxy.getInvocationHandler(real) is Handler
-                        ) return
+                            // never wrap a wrapper
+                            if (Proxy.isProxyClass(real.javaClass) &&
+                                Proxy.getInvocationHandler(real) is Handler
+                            ) return
 
-                        val current = cached
-                        if (current != null && current.original === real) {
-                            param.result = current.proxy
-                            return
+                            val current = cached
+                            if (current != null && current.original === real) {
+                                param.result = current.proxy
+                                return
+                            }
+
+                            val handler = Handler(plugin, real)
+                            val proxy = Proxy.newProxyInstance(
+                                classLoader,
+                                arrayOf(InputConnection::class.java),
+                                handler
+                            ) as InputConnection
+                            // two threads can build one at once, both are usable
+                            cached = Wrapped(real, proxy, handler)
+                            param.result = proxy
+                        } catch (t: Throwable) {
+                            plugin.log("InputConnection wrap failed: ${t.message}")
                         }
-
-                        val proxy = Proxy.newProxyInstance(
-                            classLoader,
-                            arrayOf(InputConnection::class.java),
-                            Handler(plugin, real)
-                        ) as InputConnection
-                        // two threads can build one at once, both are usable
-                        cached = Wrapped(real, proxy)
-                        param.result = proxy
                     }
                 }
             )
@@ -79,6 +89,10 @@ object TextMacroHooker {
 
         private val undoStack = UndoStack()
 
+        internal fun clearUndo() {
+            undoStack.clear()
+        }
+
         // equals/hashCode/toString describe the proxy itself, otherwise Gboard
         // treats it as a duplicate of the real connection inside collections
         override fun invoke(proxy: Any, method: Method, args: Array<out Any?>?): Any? {
@@ -93,7 +107,9 @@ object TextMacroHooker {
                 val cursor = args[1] as? Int ?: 1
                 sanitizePaste(text)?.let { cleaned ->
                     return try {
-                        original.commitText(cleaned, cursor)
+                        val ok = original.commitText(cleaned, cursor)
+                        if (ok) recordCommit(cleaned)
+                        ok
                     } catch (e: Exception) {
                         false
                     }
@@ -139,30 +155,74 @@ object TextMacroHooker {
                 else -> return null
             }
             val name = if (isUndo) "undo" else "redo"
-            val action = (if (isUndo) undoStack.undo() else undoStack.redo()) ?: return null
-            val effect = UndoStack.effect(action, isUndo)
-            val verb = if (effect is UndoStack.Action.Delete) "delete" else "commit"
+            val peeked = (if (isUndo) undoStack.peekUndo() else undoStack.peekRedo()) ?: return null
+            val effect = UndoStack.effect(peeked, isUndo)
+            val triggerLen = name.length + 1
 
-            plugin.log("$name: $verb (${actionLen(effect)} chars)")
-            original.beginBatchEdit()
+            // Verify surrounding text still matches before deleting so moving the
+            // cursor elsewhere never erases unrelated text.
+            if (effect is UndoStack.Action.Delete && !matchesSurrounding(triggerLen, effect)) {
+                plugin.log("$name skipped: cursor moved")
+                return null
+            }
+
+            val action = (if (isUndo) undoStack.undo() else undoStack.redo()) ?: return null
+            val applied = UndoStack.effect(action, isUndo)
+            val verb = if (applied is UndoStack.Action.Delete) "delete" else "commit"
+
+            plugin.log("$name: $verb (${actionLen(applied)} chars)")
+            var inBatch = false
             try {
-                original.deleteSurroundingText(name.length + 1, 0) // drop the trigger
-                when (effect) {
-                    is UndoStack.Action.Delete -> original.deleteSurroundingText(effect.text.length, 0)
-                    is UndoStack.Action.Commit -> original.commitText(effect.text, 1)
+                inBatch = original.beginBatchEdit()
+                original.deleteSurroundingText(triggerLen, 0) // drop the trigger
+                when {
+                    applied is UndoStack.Action.Delete ->
+                        original.deleteSurroundingText(applied.text.length, applied.after.length)
+                    isUndo && action is UndoStack.Action.Delete -> {
+                        if (action.text.isNotEmpty()) original.commitText(action.text, 1)
+                        if (action.after.isNotEmpty()) original.commitText(action.after, 0)
+                    }
+                    applied is UndoStack.Action.Commit ->
+                        original.commitText(applied.text, 1)
                 }
                 return true
             } catch (t: Throwable) {
                 plugin.log("$name failed: ${t.message}")
                 return null
             } finally {
-                original.endBatchEdit()
+                if (inBatch) try {
+                    original.endBatchEdit()
+                } catch (t: Throwable) {
+                    plugin.log("$name endBatchEdit failed: ${t.message}")
+                }
             }
+        }
+
+        private fun matchesSurrounding(triggerLen: Int, delete: UndoStack.Action.Delete): Boolean {
+            if (delete.text.isNotEmpty()) {
+                val rawBefore = try {
+                    original.getTextBeforeCursor(triggerLen + delete.text.length, 0)?.toString()
+                } catch (t: Throwable) {
+                    null
+                } ?: return false
+                if (rawBefore.length < triggerLen + delete.text.length) return false
+                val target = rawBefore.substring(0, rawBefore.length - triggerLen)
+                if (!target.endsWith(delete.text)) return false
+            }
+            if (delete.after.isNotEmpty()) {
+                val rawAfter = try {
+                    original.getTextAfterCursor(delete.after.length, 0)?.toString()
+                } catch (t: Throwable) {
+                    null
+                } ?: return false
+                if (!rawAfter.startsWith(delete.after)) return false
+            }
+            return true
         }
 
         private fun actionLen(action: UndoStack.Action): Int = when (action) {
             is UndoStack.Action.Commit -> action.text.length
-            is UndoStack.Action.Delete -> action.text.length
+            is UndoStack.Action.Delete -> action.text.length + action.after.length
         }
 
         private fun recordCommit(text: CharSequence?) {
@@ -176,14 +236,14 @@ object TextMacroHooker {
             val before = args.getOrNull(0) as? Int ?: 0
             val after = args.getOrNull(1) as? Int ?: 0
             if (before <= 0 && after <= 0) return
-            val text = try {
-                val b = if (before > 0) original.getTextBeforeCursor(before, 0)?.toString() ?: "" else ""
-                val a = if (after > 0) original.getTextAfterCursor(after, 0)?.toString() ?: "" else ""
-                b + a
+            val (b, a) = try {
+                val left = if (before > 0) original.getTextBeforeCursor(before, 0)?.toString() ?: "" else ""
+                val right = if (after > 0) original.getTextAfterCursor(after, 0)?.toString() ?: "" else ""
+                left to right
             } catch (t: Throwable) {
-                ""
+                "" to ""
             }
-            if (text.isNotEmpty()) undoStack.recordDelete(text)
+            if (b.isNotEmpty() || a.isNotEmpty()) undoStack.recordDelete(b, a)
         }
 
         // commitText result when a macro trigger fired, null to continue normally
@@ -202,25 +262,34 @@ object TextMacroHooker {
             if (name.equals("clip", ignoreCase = true) && plugin.prefs.pasteSanitize) {
                 expansion = PasteSanitizer.sanitize(expansion).toString()
             }
+            if (expansion.length > MAX_EXPANSION) expansion = expansion.take(MAX_EXPANSION)
 
             // Never log expansion contents: ;clip or a user macro may hold private text.
             plugin.log("macro $name (${expansion.length} chars)")
-            original.beginBatchEdit()
+            val trigger = "${MacroEngine.DEFAULT_PREFIX}$name"
+            var inBatch = false
             try {
-                original.deleteSurroundingText(name.length + 1, 0) // trigger plus prefix
-                return original.commitText(expansion, 1)
+                inBatch = original.beginBatchEdit()
+                original.deleteSurroundingText(trigger.length, 0) // trigger plus prefix
+                val ok = original.commitText(expansion, 1)
+                if (ok && plugin.prefs.enableUndo) undoStack.recordExpansion(trigger, expansion)
+                return ok
             } catch (t: Throwable) {
                 plugin.log("macro failed: ${t.message}")
                 return null
             } finally {
-                original.endBatchEdit()
+                if (inBatch) try {
+                    original.endBatchEdit()
+                } catch (t: Throwable) {
+                    plugin.log("macro endBatchEdit failed: ${t.message}")
+                }
             }
         }
 
         private fun resolveDynamic(name: String): String? = when (name.lowercase()) {
-            "dt" -> SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-            "dtt" -> SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
-            "time" -> SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            "dt" -> SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            "dtt" -> SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+            "time" -> SimpleDateFormat("HH:mm", Locale.US).format(Date())
             "clip" -> readClipboard()
             else -> null
         }
@@ -245,14 +314,22 @@ object TextMacroHooker {
                 val before = original.getTextBeforeCursor(TRIGGER.length, 0)?.toString() ?: return null
                 if (!shouldExpandDateMacro(text.toString(), before)) return null
 
-                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
                 plugin.log("macro expanded to $stamp")
-                original.beginBatchEdit()
+                val expansion = "$stamp "
+                var inBatch = false
                 try {
+                    inBatch = original.beginBatchEdit()
                     original.deleteSurroundingText(TRIGGER.length, 0)
-                    return original.commitText("$stamp ", cursor)
+                    val ok = original.commitText(expansion, cursor)
+                    if (ok && plugin.prefs.enableUndo) undoStack.recordExpansion(TRIGGER, expansion)
+                    return ok
                 } finally {
-                    original.endBatchEdit()
+                    if (inBatch) try {
+                        original.endBatchEdit()
+                    } catch (t: Throwable) {
+                        plugin.log("date endBatchEdit failed: ${t.message}")
+                    }
                 }
             } catch (t: Throwable) {
                 plugin.log("macro failed: ${t.message}")

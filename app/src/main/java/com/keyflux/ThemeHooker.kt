@@ -18,6 +18,15 @@ import java.util.concurrent.ConcurrentHashMap
 object ThemeHooker {
 
     private const val NO_OVERRIDE = Int.MIN_VALUE
+    private const val MAX_CACHE_ENTRIES = 2048
+
+    // dark surfaces Gboard itself uses, matched by value because resource names
+    // are obfuscated and change between builds
+    val DARK_GBOARD_SURFACE_COLORS: Set<Int> = setOf(
+        0xFF202124.toInt(), 0xFF131314.toInt(), 0xFF1F1F1F.toInt(),
+        0xFF1C1B1F.toInt(), 0xFF171717.toInt(), 0xFF2C2C2C.toInt(),
+        0xFF303030.toInt(), 0xFF18191A.toInt(), 0xFF282A2D.toInt()
+    )
 
     // Keyed by (resource id, original color) so theme switches never serve stale
     // decisions for a reused resource id.
@@ -25,6 +34,28 @@ object ThemeHooker {
 
     // separate cache: the same id is also read as a state list
     private val stateListCache = ConcurrentHashMap<Long, Boolean>()
+
+    // Pure black while keeping the original alpha channel so semi-transparent
+    // dark overlays stay translucent instead of turning solid opaque black.
+    internal fun darkenKeepingAlpha(original: Int): Int = original and 0xFF000000.toInt()
+
+    internal fun overrideColor(plugin: PluginEntry, res: Resources, id: Int, original: Int): Int? {
+        val name = runCatching { res.getResourceEntryName(id) }.getOrNull() ?: return null
+        val pkg = runCatching { res.getResourcePackageName(id) }.getOrNull().orEmpty()
+
+        if (plugin.prefs.logSwitch) plugin.log("color $pkg/$name = 0x${Integer.toHexString(original)}")
+
+        if (pkg == "android") {
+            val black = name == "colorBackground" || name == "background_dark" ||
+                (name.startsWith("system_surface_container") && !name.contains("high"))
+            if (black) return darkenKeepingAlpha(original)
+        }
+
+        if (pkg == PluginEntry.PACKAGE_NAME && original in DARK_GBOARD_SURFACE_COLORS) {
+            return darkenKeepingAlpha(original)
+        }
+        return null
+    }
 
     @Suppress("DiscouragedPrivateApi")
     private val cslColorsField: java.lang.reflect.Field? by lazy {
@@ -65,6 +96,8 @@ object ThemeHooker {
         Read("android.content.res.TypedArray", "getColorStateList", true, arrayOf<Class<*>>(int))
     )
 
+    internal val hookTags: Set<String> = reads.map { it.tag }.toSet()
+
     private fun isNight(res: Resources): Boolean =
         (res.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
@@ -72,7 +105,8 @@ object ThemeHooker {
         val key = cacheKey(id, color)
         val cached = colorCache[key]
         if (cached != null) return if (cached == NO_OVERRIDE) null else cached
-        return plugin.overrideColor(res, id, color).also { colorCache[key] = it ?: NO_OVERRIDE }
+        if (colorCache.size >= MAX_CACHE_ENTRIES) colorCache.clear()
+        return overrideColor(plugin, res, id, color).also { colorCache[key] = it ?: NO_OVERRIDE }
     }
 
     // A resource read as a state list (selector): rebuild it with the same
@@ -96,6 +130,7 @@ object ThemeHooker {
                 changed = true
             }
             if (!changed) {
+                if (stateListCache.size >= MAX_CACHE_ENTRIES) stateListCache.clear()
                 stateListCache[key] = false
                 return null
             }

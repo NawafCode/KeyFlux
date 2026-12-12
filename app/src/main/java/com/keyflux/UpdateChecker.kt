@@ -2,6 +2,8 @@ package com.keyflux
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -14,6 +16,24 @@ internal object UpdateChecker {
 
     const val REPO = "NawafCode/KeyFlux"
     private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
+    private const val MAX_BODY_BYTES = 256 * 1024
+
+    fun isSafeUrl(url: String?): Boolean =
+        !url.isNullOrBlank() && url.trim().startsWith("https://", ignoreCase = true)
+
+    internal fun readBounded(stream: InputStream, maxBytes: Int = MAX_BODY_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw IllegalStateException("response too large")
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     data class Release(
         val tag: String,
@@ -55,7 +75,7 @@ internal object UpdateChecker {
             if (conn.responseCode != 200) {
                 Result.failure(IllegalStateException("HTTP ${conn.responseCode}"))
             } else {
-                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val json = JSONObject(conn.inputStream.use { readBounded(it) })
                 val assets = json.optJSONArray("assets") ?: JSONArray()
                 var apk: String? = null
                 for (i in 0 until assets.length()) {

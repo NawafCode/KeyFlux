@@ -21,6 +21,7 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
         const val DEFAULT_NUM = 10
         const val DEFAULT_CLIP_DAYS = 3
         const val MAX_CLIP_SIZE = 1000
+        const val MAX_CLIP_DAYS = 36500
 
         private const val SP_NAME = "keyflux_prefs"
         private const val DAY_MS = 24 * 60 * 60 * 1000L
@@ -33,7 +34,7 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
 
         fun resolveClipboardTextTime(prefs: Map<String, Any>): Long {
             val days = prefs["keyflux_clip_days"] as? Int ?: DEFAULT_CLIP_DAYS
-            return if (days <= 0) -1L else days * DAY_MS
+            return if (days <= 0) -1L else days.coerceAtMost(MAX_CLIP_DAYS) * DAY_MS
         }
 
         // Value from the input dialog, or null when rejected. Size refuses 0
@@ -42,7 +43,7 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
             val value = text.trim().toIntOrNull() ?: return null
             return when (key) {
                 "keyflux_clip_size" -> value.takeIf { it in 1..MAX_CLIP_SIZE }
-                "keyflux_clip_days" -> value.takeIf { it >= 0 }
+                "keyflux_clip_days" -> value.takeIf { it in 0..MAX_CLIP_DAYS }
                 else -> value
             }
         }
@@ -79,12 +80,24 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
         fun containsSensitiveClip(values: Map<String, Any?>): Boolean =
             values.values.any { it is String && detectSensitiveText(it) }
 
-        private fun decryptLegacy(value: String): String = try {
-            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-            cipher.init(Cipher.DECRYPT_MODE, legacyKey, legacyIv)
-            String(cipher.doFinal(Base64.decode(value, Base64.NO_WRAP)), Charsets.UTF_8)
-        } catch (e: Exception) {
-            value
+        private val BASE64_SHAPE = Regex("^[A-Za-z0-9+/]+=*$")
+
+        private fun decryptLegacy(value: String): String {
+            // AES-CBC ciphertext is at least 16 bytes (>= 24 Base64 chars).
+            if (value.length < 24 || value.length % 4 != 0 || !BASE64_SHAPE.matches(value)) return value
+            return try {
+                val raw = Base64.decode(value, Base64.NO_WRAP)
+                if (raw.isEmpty() || raw.size % 16 != 0) return value
+                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                cipher.init(Cipher.DECRYPT_MODE, legacyKey, legacyIv)
+                val out = String(cipher.doFinal(raw), Charsets.UTF_8)
+                val valid = out.isNotEmpty() && out.none {
+                    it == '\uFFFD' || (it.code < 0x20 && it != '\n' && it != '\r' && it != '\t')
+                }
+                if (valid) out else value
+            } catch (e: Exception) {
+                value
+            }
         }
     }
 
@@ -152,11 +165,14 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
                 is Float -> "float"
                 else -> "string"
             }
+            val raw = value.toString()
             getSafeSharedPreferences(context, SP_NAME).edit()
-                .putString(key, value.toString())
+                .putString(key, raw)
                 .putString(key + "_type", type)
                 .apply()
-            plugin.log("pref saved: $key=$value")
+            prefsMap[key] = value
+            // Never log preference values: custom macros or profiles may hold private text.
+            plugin.log("pref saved: $key ($type, len=${raw.length})")
         } catch (t: Throwable) {
             plugin.logAlways("pref save failed: ${t.message}")
         }

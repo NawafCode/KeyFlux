@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.2] - 2026-12-12
+
+### Fixed
+- **Privacy logging**: `savePreference` no longer logs preference values (preventing custom macro text from entering Xposed logs) and syncs `prefsMap` directly.
+- **Status & init accuracy**: linked `ThemeHooker` tags, Airplane Mode overloads, and init failures to `FeatureStatus` (`NO_HOOK`), included DEX-scanned missing flags in the status report, localized the missing-flag label, and guarded `isInitialized` against early null contexts.
+- **Undo / redo & macros**: verified surrounding text before `;undo`/`;redo` deletes so cursor movement never erases unrelated text; preserved forward-delete direction; recorded sanitized pastes and macro/`.date` expansions; added thread safety and input-session clearing.
+- **Network, theme, settings & preferences**: allowed local non-network URLs (`file:`, `jar:`, `content:`) and full `127.0.0.0/8` loopback in Airplane Mode; preserved alpha in AMOLED overrides; prevented `headerKeyField` null overwrites; enforced privacy precedence over per-app overrides; added confirmation before removing a profile; validated `https://` update URLs and capped update response size and clip-day bounds.
+
 ## [1.1.1] - 2026-12-12
 
 ### Added

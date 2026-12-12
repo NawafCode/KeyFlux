@@ -23,13 +23,31 @@ object NetworkBlocker {
     const val PREF_KEY = "keyflux_airplane_mode"
     const val BLOCKED_URL = "http://127.0.0.1:1/"
 
+    private val LOCAL_PROTOCOLS = setOf("file", "jar", "data", "content", "android.resource")
+
     fun isLocalhost(host: String?): Boolean {
-        if (host.isNullOrEmpty()) return false
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" ||
-            host == "0.0.0.0" || host.endsWith(".localhost")
+        if (host.isNullOrBlank()) return false
+        val h = host.trim().trimStart('[').trimEnd(']').trimEnd('.').lowercase()
+        if (h == "localhost" || h.endsWith(".localhost")) return true
+        if (h == "::1" || h == "0:0:0:0:0:0:0:1") return true
+        return isIpv4Loopback(h)
+    }
+
+    private fun isIpv4Loopback(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4 || parts[0] != "127") return false
+        return parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     fun shouldBlock(host: String?): Boolean = !isLocalhost(host)
+
+    // Non-network URL schemes (file:, jar:, content:) have an empty host and
+    // must stay open even while Airplane Mode is enabled.
+    fun shouldBlockUrl(url: URL?): Boolean {
+        val protocol = url?.protocol?.lowercase()
+        if (protocol != null && protocol in LOCAL_PROTOCOLS) return false
+        return shouldBlock(url?.host)
+    }
 
     fun hostOfUrl(url: String?): String? {
         if (url.isNullOrBlank()) return null
@@ -50,11 +68,18 @@ object NetworkBlocker {
             throw IOException("KeyFlux airplane mode")
         }
 
+        fun blockUrl(url: URL?) {
+            if (!plugin.prefs.airplaneMode) return
+            if (!shouldBlockUrl(url)) return
+            plugin.log("airplane: blocked ${url?.host}")
+            throw IOException("KeyFlux airplane mode")
+        }
+
         plugin.tryHook("AirplaneMode#URL.openConnection") {
             XposedHelpers.findAndHookMethod("java.net.URL", classLoader, "openConnection",
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) =
-                        block((param.thisObject as? URL)?.host)
+                        blockUrl(param.thisObject as? URL)
                 })
         }
 
@@ -63,7 +88,7 @@ object NetworkBlocker {
                 Proxy::class.java,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) =
-                        block((param.thisObject as? URL)?.host)
+                        blockUrl(param.thisObject as? URL)
                 })
         }
 
@@ -86,18 +111,21 @@ object NetworkBlocker {
         }
 
         // OkHttp / gRPC NIO paths use SocketChannelImpl rather than plain Sockets.
-        // Optional because SocketChannel itself is abstract and the impl name is internal.
-        try {
-            val impl = XposedHelpers.findClass("sun.nio.ch.SocketChannelImpl", classLoader)
-            val connect = impl.getDeclaredMethod("connect", SocketAddress::class.java)
-            if (!Modifier.isAbstract(connect.modifiers)) {
-                XposedBridge.hookMethod(connect, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        block(hostOf(param.args.firstOrNull()))
-                })
+        // Android 7+ uses sun.nio.ch.SocketChannelImpl, older builds use java.nio.
+        for (implName in listOf("sun.nio.ch.SocketChannelImpl", "java.nio.SocketChannelImpl")) {
+            try {
+                val impl = XposedHelpers.findClass(implName, classLoader)
+                val connect = impl.getDeclaredMethod("connect", SocketAddress::class.java)
+                if (!Modifier.isAbstract(connect.modifiers)) {
+                    XposedBridge.hookMethod(connect, object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) =
+                            block(hostOf(param.args.firstOrNull()))
+                    })
+                    break
+                }
+            } catch (t: Throwable) {
+                plugin.log("$implName hook skipped: ${t.message}")
             }
-        } catch (t: Throwable) {
-            plugin.log("SocketChannelImpl hook skipped: ${t.message}")
         }
     }
 
@@ -156,9 +184,9 @@ object NetworkBlocker {
                             XposedBridge.hookMethod(method, object : XC_MethodHook() {
                                 override fun beforeHookedMethod(param: MethodHookParam) {
                                     if (!plugin.prefs.airplaneMode) return
-                                    val host = (param.args.firstOrNull() as? URL)?.host
-                                    if (!shouldBlock(host)) return
-                                    plugin.log("airplane: blocked cronet openConnection $host")
+                                    val target = param.args.firstOrNull() as? URL
+                                    if (!shouldBlockUrl(target)) return
+                                    plugin.log("airplane: blocked cronet openConnection ${target?.host}")
                                     throw IOException("KeyFlux airplane mode")
                                 }
                             })

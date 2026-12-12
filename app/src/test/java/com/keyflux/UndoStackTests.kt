@@ -136,4 +136,32 @@ class UndoStackTests {
         assertEquals(UndoStack.Action.Commit("hi"), UndoStack.effect(commit, isUndo = false))
         assertEquals(UndoStack.Action.Delete("bye"), UndoStack.effect(del, isUndo = false))
     }
+
+    @Test fun `forward delete keeps after text for redo and merges on undo`() {
+        val stack = UndoStack()
+        stack.recordDelete("", "xyz")
+        val undone = stack.undo()
+        assertEquals(UndoStack.Action.Delete("", "xyz"), undone)
+        assertEquals(UndoStack.Action.Commit("xyz"), UndoStack.effect(undone!!, isUndo = true))
+        val redone = stack.redo()
+        assertEquals(UndoStack.Action.Delete("", "xyz"), UndoStack.effect(redone!!, isUndo = false))
+    }
+
+    @Test fun `recordExpansion replaces typed trigger commits with expanded text`() {
+        val stack = UndoStack()
+        stack.recordCommit("hello ")
+        for (ch in ";dt") stack.recordCommit(ch.toString())
+        stack.recordExpansion(";dt", "2026-12-12")
+        assertEquals(UndoStack.Action.Commit("2026-12-12"), stack.undo())
+        assertEquals(UndoStack.Action.Commit("hello "), stack.undo())
+        assertNull(stack.undo())
+    }
+
+    @Test fun `non-positive maxSize clamps to 1 instead of throwing`() {
+        val stack = UndoStack(maxSize = 0)
+        stack.recordCommit("a")
+        stack.recordCommit("b")
+        assertEquals(UndoStack.Action.Commit("b"), stack.undo())
+        assertNull(stack.undo())
+    }
 }

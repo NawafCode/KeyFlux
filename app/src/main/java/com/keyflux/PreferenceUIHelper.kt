@@ -51,6 +51,9 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     @Volatile
     private var clickField: java.lang.reflect.Field? = null
 
+    @Volatile
+    private var listenersResolved = false
+
     private companion object {
         const val MAX_CHILDREN = 512
 
@@ -520,8 +523,8 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     // removePreference, so only a child count increase is accepted
     fun addPreference(group: Any, preference: Any): Boolean {
         try {
-            XposedHelpers.callMethod(group, "addPreference", preference)
-            return true
+            val result = XposedHelpers.callMethod(group, "addPreference", preference)
+            return result != false
         } catch (t: Throwable) {
             // scan below
         }
@@ -797,8 +800,11 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
             }
             // Without this the injected keyflux_* rows cannot be told apart from
             // Gboard's own rows and the whole settings screen looks uninjected.
-            headerKeyField = bestField
-            if (bestField != null) log("row key field = ${bestField.name} ($fieldHits hits)")
+            // Never overwrite an already-found headerKeyField with null.
+            if (bestField != null) {
+                headerKeyField = bestField
+                log("row key field = ${bestField.name} ($fieldHits hits)")
+            }
 
             val probe = try {
                 newPreference(preferenceClass, context)
@@ -925,7 +931,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     // Click takes (Preference); change takes (Object) on R8-shrunk builds or
     // (Preference, Object) on standard androidx.
     fun resolveListenerFields(preferenceClass: Class<*>) {
-        if (changeField != null && clickField != null) return
+        if (listenersResolved) return
         try {
             for (field in preferenceClass.declaredFields) {
                 val type = field.type
@@ -942,6 +948,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
                         changeField = field
                 }
             }
+            listenersResolved = true
             log("listener fields: change=$changeField click=$clickField")
         } catch (t: Throwable) {
             log("listener fields failed: ${t.message}")
