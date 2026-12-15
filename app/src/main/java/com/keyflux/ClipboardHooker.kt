@@ -4,12 +4,18 @@ import android.app.AndroidAppHelper
 import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.net.Uri
 import android.os.CancellationSignal
 import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.XposedHelpers.findAndHookMethod
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.wrap.DexMethod
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 
 // Clipboard: rewrite Gboard's own query (history size and retention window) and
@@ -23,6 +29,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ClipboardHooker {
 
     private const val PROVIDER_SUPER = "android.content.ContentProvider"
+    private const val RETENTION_MARKER = "getUnpinnedItemTimeLimitInMilliSeconds"
+    private const val CLIPBOARD_KEYBOARD = "com.google.android.apps.inputmethod.libs.clipboard.ClipboardKeyboard"
 
     // last resort when dex discovery fails
     private val knownProviders = listOf(
@@ -37,6 +45,26 @@ object ClipboardHooker {
     private val retentionHookedFlag = AtomicBoolean(false)
     internal val retentionHooked: Boolean get() = retentionHookedFlag.get()
 
+    private val listHookedFlag = AtomicBoolean(false)
+    internal val listHooked: Boolean get() = listHookedFlag.get()
+
+    private class ClipItemMeta(
+        val recentHeader: Any,
+        val pinnedHeader: Any,
+        val promoHeader: Any,
+        val instantField: Field?
+    ) {
+        fun timestampOf(item: Any?): Any? =
+            if (item == null || instantField == null) null else try {
+                instantField.get(item)
+            } catch (t: Throwable) {
+                null
+            }
+    }
+
+    @Volatile
+    private var clipItemMeta: ClipItemMeta? = null
+
     data class QueryRewrite(
         val selection: String?,
         val selectionArgs: Array<String>?,
@@ -44,7 +72,83 @@ object ClipboardHooker {
     )
 
     private val TIMESTAMP = Regex("(?i)timestamp\\s*>=\\s*\\?")
+    private val TIMESTAMP_LT = Regex("(?i)timestamp\\s*<=?\\s*\\?")
     private val LIMIT = Regex("(?i)\\blimit\\s+\\d+")
+
+    // Duration passed back to Gboard's retention helper: returning nowMillis for
+    // "forever" makes both Instant.now().minusMillis(limit) and (now - limit)
+    // land on epoch 0 without negative-timestamp underflow.
+    fun resolveRetentionLimitMillis(clipTimeMillis: Long, nowMillis: Long): Long =
+        if (clipTimeMillis < 0L) nowMillis else minOf(clipTimeMillis, nowMillis)
+
+    // Keeps items from up to maxGroups distinct copy timestamps (multi-entity
+    // extracts from one copy share the same Instant). Items with a null key
+    // each count as their own group.
+    internal fun <T> takeUpToDistinctGroups(
+        items: List<T>,
+        maxGroups: Int,
+        groupKey: (T) -> Any?
+    ): List<T> {
+        val cap = maxGroups.coerceAtLeast(1)
+        val out = ArrayList<T>(minOf(items.size, cap))
+        val seen = HashSet<Any>()
+        var groups = 0
+        for (item in items) {
+            val key = groupKey(item)
+            if (key == null) {
+                if (groups >= cap) break
+                groups++
+            } else if (key !in seen) {
+                if (groups >= cap) break
+                seen.add(key)
+                groups++
+            }
+            out.add(item)
+        }
+        return out
+    }
+
+    // Rebuilds Gboard's clipboard list without its hardcoded 5-unpinned /
+    // 100-total caps or clipboard_unpinned_item_threshold_time cutoff.
+    internal fun <T> buildClipList(
+        unpinned: List<T>,
+        pinned: List<T>,
+        promo: List<T>,
+        clipSize: Int,
+        includeHeaders: Boolean,
+        recentHeader: T,
+        pinnedHeader: T,
+        promoHeader: T,
+        timestampOf: (T) -> Any?
+    ): List<T> {
+        val keptUnpinned = takeUpToDistinctGroups(unpinned, clipSize, timestampOf)
+        val keptPinned = pinned.take(maxOf(100, clipSize.coerceAtLeast(1)))
+        val out = ArrayList<T>(keptUnpinned.size + keptPinned.size + promo.size + 3)
+        if (includeHeaders) out.add(recentHeader)
+        out.addAll(keptUnpinned)
+        if (includeHeaders) out.add(pinnedHeader)
+        out.addAll(keptPinned)
+        if (includeHeaders) out.add(promoHeader)
+        out.addAll(promo)
+        return out
+    }
+
+    // Rewrites expiration deletes (timestamp < ?) to honour KeyFlux retention
+    // while leaving manual deletes by _id or group_id untouched.
+    fun rewriteDelete(
+        selection: String?,
+        selectionArgs: Array<String>?,
+        clipTimeMillis: Long,
+        nowMillis: Long
+    ): Array<String>? {
+        val timeMatch = selection?.let { TIMESTAMP_LT.find(it) } ?: return null
+        if (selectionArgs == null) return null
+        val slot = selection.substring(0, timeMatch.range.first).count { it == '?' }
+        if (slot >= selectionArgs.size) return null
+        val args = selectionArgs.copyOf()
+        args[slot] = if (clipTimeMillis < 0L) "0" else (nowMillis - clipTimeMillis).toString()
+        return args
+    }
 
     // Replaces the timestamp bound in selectionArgs and the limit in sortOrder.
     // Matching is by pattern, not literal text: Gboard changes its SQL between
@@ -128,6 +232,261 @@ object ClipboardHooker {
         }
         log("dex search found no provider")
         return null
+    }
+
+    internal fun findRetentionMethodInDex(bridge: DexKitBridge, log: (String) -> Unit): String? {
+        val found = try {
+            bridge.findMethod {
+                matcher {
+                    usingStrings(RETENTION_MARKER)
+                    returnType("long")
+                }
+            }
+        } catch (t: Throwable) {
+            log("retention method scan failed: ${t.message}")
+            emptyList()
+        }
+        val hit = found.firstOrNull() ?: return null
+        return try {
+            hit.toDexMethod().serialize().also { log("retention limit method: $it") }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    // Newer Gboard builds run a background/startup cleanup using
+    // getUnpinnedItemTimeLimitInMilliSeconds before querying clips; without this
+    // hook, unpinned items older than 1 hour are deleted from SQLite even when
+    // query() rewrites timestamp >= 0. The same utility class also owns the
+    // unified list loader (k(Context, boolean)), which hardcodes 5 unpinned /
+    // 100 total items and writes clipboard_unpinned_item_threshold_time.
+    internal fun hookRetentionLimit(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?) {
+        if (serialized.isNullOrEmpty()) return
+        val method = try {
+            DexMethod(serialized).getMethodInstance(classLoader)
+        } catch (t: Throwable) {
+            plugin.log("retention limit resolve failed: ${t.message}")
+            return
+        }
+        if (method.returnType != Long::class.javaPrimitiveType) return
+        plugin.tryHook("ClipboardRetentionLimit") {
+            XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    param.result = resolveRetentionLimitMillis(
+                        plugin.prefs.clipboardTextTime,
+                        System.currentTimeMillis()
+                    )
+                }
+            })
+            plugin.log("retention limit hooked: ${method.declaringClass.name}#${method.name}")
+        }
+        hookClipListLoader(plugin, method.declaringClass)
+    }
+
+    private fun resolveClipItemMeta(clipItemClass: Class<*>): ClipItemMeta? {
+        val staticHeaders = clipItemClass.declaredFields.mapNotNull { f ->
+            if (!Modifier.isStatic(f.modifiers) || f.type != clipItemClass) return@mapNotNull null
+            f.isAccessible = true
+            try {
+                f.get(null)
+            } catch (t: Throwable) {
+                null
+            }
+        }
+        if (staticHeaders.size < 3) return null
+
+        // The 3 static section headers are constructed with view types 1 (recent),
+        // 2 (pinned), and 3 (promo/welcome); identify them via the unique ()I
+        // getter that maps them to {1, 2, 3}.
+        var byType: Map<Int, Any>? = null
+        for (m in clipItemClass.declaredMethods) {
+            if (Modifier.isStatic(m.modifiers) || m.parameterTypes.isNotEmpty()) continue
+            if (m.returnType != Int::class.javaPrimitiveType) continue
+            m.isAccessible = true
+            val mapped = HashMap<Int, Any>()
+            for (hdr in staticHeaders) {
+                val v = try {
+                    m.invoke(hdr) as? Int
+                } catch (t: Throwable) {
+                    null
+                } ?: continue
+                if (v in 1..3) mapped[v] = hdr
+            }
+            if (mapped.size == 3) {
+                byType = mapped
+                break
+            }
+        }
+        val headers = byType ?: return null
+
+        val instantField = clipItemClass.declaredFields.firstOrNull { f ->
+            !Modifier.isStatic(f.modifiers) && f.type.simpleName == "Instant"
+        }?.apply { isAccessible = true }
+
+        return ClipItemMeta(headers[1]!!, headers[2]!!, headers[3]!!, instantField)
+    }
+
+    private fun hookClipListLoader(plugin: PluginEntry, utilsClass: Class<*>) {
+        if (listHookedFlag.get()) return
+        val methods = utilsClass.declaredMethods.filter { Modifier.isStatic(it.modifiers) }
+        val loadMethod = methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            p.size == 2 && p[0] == Context::class.java && p[1] == Boolean::class.javaPrimitiveType &&
+                List::class.java.isAssignableFrom(m.returnType)
+        } ?: return
+        val queryMethod = methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            p.size == 4 && p[0] == Context::class.java && p[1] == String::class.java &&
+                p[2] == Array<String>::class.java && p[3] == String::class.java
+        } ?: return
+        val fromCursorMethod = methods.firstOrNull { m ->
+            val p = m.parameterTypes
+            p.size == 2 && p[0] == Context::class.java && p[1] == Cursor::class.java
+        } ?: return
+        val copyOfMethod = loadMethod.returnType.declaredMethods.firstOrNull { m ->
+            Modifier.isStatic(m.modifiers) && m.parameterTypes.size == 1 &&
+                m.parameterTypes[0] == Collection::class.java &&
+                loadMethod.returnType.isAssignableFrom(m.returnType)
+        } ?: return
+
+        val meta = resolveClipItemMeta(fromCursorMethod.returnType) ?: return
+        clipItemMeta = meta
+        queryMethod.isAccessible = true
+        copyOfMethod.isAccessible = true
+
+        plugin.tryHook("ClipboardListLoader") {
+            XposedBridge.hookMethod(loadMethod, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val ctx = param.args.getOrNull(0) as? Context ?: return
+                    val includeHeaders = param.args.getOrNull(1) as? Boolean ?: return
+                    try {
+                        val now = System.currentTimeMillis()
+                        val clipTime = plugin.prefs.clipboardTextTime
+                        val minTime = if (clipTime < 0L) 0L else maxOf(0L, now - clipTime)
+                        val unpinned = queryMethod.invoke(
+                            null, ctx,
+                            "(item_type & 1) = 0 AND (item_type & 2) = 0 AND timestamp >= ?",
+                            arrayOf(minTime.toString()),
+                            "timestamp DESC"
+                        ) as? List<*> ?: return
+                        val pinned = queryMethod.invoke(
+                            null, ctx, "(item_type & 1) != 0", null, "timestamp DESC"
+                        ) as? List<*> ?: return
+                        val promo = queryMethod.invoke(
+                            null, ctx, "(item_type & 1) = 0 AND (item_type & 2) != 0", null, "timestamp DESC"
+                        ) as? List<*> ?: return
+
+                        @Suppress("UNCHECKED_CAST")
+                        val built = buildClipList(
+                            unpinned = unpinned as List<Any>,
+                            pinned = pinned as List<Any>,
+                            promo = promo as List<Any>,
+                            clipSize = plugin.prefs.clipboardTextSize,
+                            includeHeaders = includeHeaders,
+                            recentHeader = meta.recentHeader,
+                            pinnedHeader = meta.pinnedHeader,
+                            promoHeader = meta.promoHeader,
+                            timestampOf = meta::timestampOf
+                        )
+                        param.result = copyOfMethod.invoke(null, built) ?: return
+                    } catch (t: Throwable) {
+                        plugin.log("clip list loader fallback: ${t.message}")
+                    }
+                }
+            })
+            listHookedFlag.set(true)
+            plugin.log("clip list loader hooked: ${utilsClass.name}#${loadMethod.name}")
+        }
+    }
+
+    internal fun findAdapterTrimMethodInDex(bridge: DexKitBridge, log: (String) -> Unit): String? {
+        val found = try {
+            bridge.findMethod {
+                matcher {
+                    declaredClass {
+                        addFieldForType(CLIPBOARD_KEYBOARD)
+                    }
+                    returnType("void")
+                    paramCount(0)
+                    addInvoke {
+                        declaredClass("java.util.HashSet")
+                        name("<init>")
+                    }
+                    addInvoke {
+                        declaredClass("java.util.List")
+                        name("remove")
+                        paramTypes("int")
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            log("adapter trim scan failed: ${t.message}")
+            emptyList()
+        }
+        val hit = found.firstOrNull() ?: return null
+        return try {
+            hit.toDexMethod().serialize().also { log("adapter trim method: $it") }
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    // ClipboardAdapter trims its in-memory list to 5 unpinned / 100 total when
+    // new clips arrive while the panel is open. Replace that trim with KeyFlux's
+    // configured clip size.
+    internal fun hookAdapterTrim(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?) {
+        if (serialized.isNullOrEmpty()) return
+        val trimMethod = try {
+            DexMethod(serialized).getMethodInstance(classLoader)
+        } catch (t: Throwable) {
+            plugin.log("adapter trim resolve failed: ${t.message}")
+            return
+        }
+        val adapterClass = trimMethod.declaringClass
+        val itemsField = adapterClass.declaredFields.firstOrNull { f ->
+            !Modifier.isStatic(f.modifiers) && f.type == List::class.java
+        }?.apply { isAccessible = true } ?: return
+        val recountMethod: Method? = adapterClass.declaredMethods.firstOrNull { m ->
+            !Modifier.isStatic(m.modifiers) && Modifier.isPrivate(m.modifiers) &&
+                m.returnType == Void.TYPE && m.parameterTypes.isEmpty()
+        }?.apply { isAccessible = true }
+        val notifyChangedMethod: Method? = adapterClass.superclass?.declaredMethods?.firstOrNull { m ->
+            !Modifier.isStatic(m.modifiers) && Modifier.isPublic(m.modifiers) &&
+                m.returnType == Void.TYPE && m.parameterTypes.isEmpty()
+        }?.apply { isAccessible = true }
+
+        plugin.tryHook("ClipboardAdapterTrim") {
+            XposedBridge.hookMethod(trimMethod, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val adapter = param.thisObject ?: return
+                    val meta = clipItemMeta ?: return
+                    try {
+                        @Suppress("UNCHECKED_CAST")
+                        val items = itemsField.get(adapter) as? MutableList<Any?> ?: return
+                        val pinnedIdx = items.indexOf(meta.pinnedHeader)
+                        if (pinnedIdx < 1) return
+                        val unpinnedCount = pinnedIdx - 1
+                        if (unpinnedCount > 0) {
+                            val unpinned = items.subList(1, pinnedIdx)
+                            val keep = takeUpToDistinctGroups(
+                                unpinned, plugin.prefs.clipboardTextSize, meta::timestampOf
+                            ).size
+                            if (unpinnedCount > keep) {
+                                for (i in unpinnedCount downTo (keep + 1)) {
+                                    items.removeAt(i)
+                                }
+                                recountMethod?.invoke(adapter)
+                                notifyChangedMethod?.invoke(adapter)
+                            }
+                        }
+                        param.result = null
+                    } catch (t: Throwable) {
+                        plugin.log("adapter trim fallback: ${t.message}")
+                    }
+                }
+            })
+            plugin.log("adapter trim hooked: ${adapterClass.name}#${trimMethod.name}")
+        }
     }
 
     private fun isClipboardName(name: String): Boolean =
@@ -409,6 +768,21 @@ object ClipboardHooker {
         override fun beforeHookedMethod(param: MethodHookParam) = rewriteArgs(plugin, param)
     }
 
+    private fun rewriteDeleteArgs(plugin: PluginEntry, param: XC_MethodHook.MethodHookParam) {
+        try {
+            if (param.args.size < 3) return
+            val updated = rewriteDelete(
+                selection = param.args[1]?.toString(),
+                selectionArgs = param.args[2] as? Array<String>,
+                clipTimeMillis = plugin.prefs.clipboardTextTime,
+                nowMillis = System.currentTimeMillis()
+            )
+            if (updated != null) param.args[2] = updated
+        } catch (t: Throwable) {
+            plugin.log("delete rewrite: ${t.message}")
+        }
+    }
+
     private fun blockInsert(plugin: PluginEntry, param: XC_MethodHook.MethodHookParam, values: ContentValues?) {
         try {
             if (!plugin.prefs.secureClipboard || values == null) return
@@ -465,6 +839,16 @@ object ClipboardHooker {
                     }
                 })
         }
+
+        plugin.tryHook("ContentResolver#delete") {
+            findAndHookMethod("android.content.ContentResolver", cl, "delete",
+                Uri::class.java, String::class.java, Array<String>::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        if (isClipUri(param.args[0] as? Uri)) rewriteDeleteArgs(plugin, param)
+                    }
+                })
+        }
     }
 
     private fun hookProvider(plugin: PluginEntry, cl: ClassLoader, provider: Class<*>) {
@@ -516,6 +900,17 @@ object ClipboardHooker {
                     override fun beforeHookedMethod(param: MethodHookParam) =
                         blockInsert(plugin, param, param.args[1] as? ContentValues)
                 })
+        }
+
+        if (declares(provider, "delete", Uri::class.java, String::class.java, Array<String>::class.java)) {
+            plugin.tryHook("ClipboardContentProvider#delete") {
+                findAndHookMethod(provider, "delete",
+                    Uri::class.java, String::class.java, Array<String>::class.java,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) =
+                            rewriteDeleteArgs(plugin, param)
+                    })
+            }
         }
     }
 

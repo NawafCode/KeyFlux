@@ -164,4 +164,14 @@ class UndoStackTests {
         assertEquals(UndoStack.Action.Commit("b"), stack.undo())
         assertNull(stack.undo())
     }
+
+    @Test fun `code point slicing keeps surrogate pairs intact`() {
+        val emoji = "\uD83D\uDE00" // 😀
+        assertEquals(emoji, TextMacroHooker.takeLastCodePoints("a$emoji", 1))
+        assertEquals("a$emoji", TextMacroHooker.takeLastCodePoints("xyza$emoji", 2))
+        assertEquals(emoji, TextMacroHooker.takeFirstCodePoints("${emoji}b", 1))
+        assertEquals("${emoji}b", TextMacroHooker.takeFirstCodePoints("${emoji}bcd", 2))
+        assertEquals("", TextMacroHooker.takeLastCodePoints("", 1))
+        assertEquals("", TextMacroHooker.takeFirstCodePoints("abc", 0))
+    }
 }

@@ -39,6 +39,7 @@ internal object PreferenceSpecs {
     const val KEY_MACRO_MANAGER = "keyflux_macro_manager"
     const val KEY_LOG_SWITCH = "keyflux_log_switch"
     const val KEY_FAILED_HOOKS_WARNING = "keyflux_failed_hooks_warning"
+    const val KEY_UPDATE_BANNER = "keyflux_update_available"
     const val KEY_MAIN_HEADER = "keyflux_settings_header_main"
     const val KEY_EXPERIMENTAL_HEADER = "keyflux_settings_header_experimental"
 

@@ -11,6 +11,8 @@ import java.net.Proxy
 import java.net.SocketAddress
 import java.net.URI
 import java.net.URL
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 // Airplane mode: block Java sockets, NIO channels, URL connections, and Cronet
 // requests inside the keyboard process while leaving loopback open.
@@ -24,6 +26,11 @@ object NetworkBlocker {
     const val BLOCKED_URL = "http://127.0.0.1:1/"
 
     private val LOCAL_PROTOCOLS = setOf("file", "jar", "data", "content", "android.resource")
+
+    // Tracks runtime engine classes already hooked (including GMS CronetDynamite
+    // and Android 14+ Mainline HttpEngine loaded outside Gboard's APK).
+    private val hookedEngines: MutableSet<Class<*>> =
+        Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
 
     fun isLocalhost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
@@ -127,6 +134,40 @@ object NetworkBlocker {
                 plugin.log("$implName hook skipped: ${t.message}")
             }
         }
+
+        // Hook Cronet and Android 14+ HttpEngine builders so engines loaded from
+        // GMS Dynamite APKs or /apex/com.android.tethering are hooked as soon as
+        // they are constructed, regardless of which ClassLoader loaded them.
+        hookEngineBuilders(plugin, classLoader)
+    }
+
+    private fun hookEngineBuilders(plugin: PluginEntry, classLoader: ClassLoader) {
+        val builders = listOf(
+            "org.chromium.net.CronetEngine\$Builder" to listOf("build", "buildExperimental"),
+            "org.chromium.net.ExperimentalCronetEngine\$Builder" to listOf("build"),
+            "android.net.http.HttpEngine\$Builder" to listOf("build")
+        )
+        for ((builderName, methods) in builders) {
+            val clazz = try {
+                XposedHelpers.findClass(builderName, classLoader)
+            } catch (t: Throwable) {
+                continue
+            }
+            for (method in clazz.declaredMethods) {
+                if (method.name !in methods || method.parameterTypes.isNotEmpty()) continue
+                if (Modifier.isAbstract(method.modifiers)) continue
+                try {
+                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val engine = param.result ?: return
+                            hookEngineHierarchy(plugin, engine.javaClass)
+                        }
+                    })
+                } catch (t: Throwable) {
+                    plugin.log("builder hook $builderName#${method.name}: ${t.message}")
+                }
+            }
+        }
     }
 
     // Finds concrete CronetEngine subclasses in the shared DexKit pass so
@@ -154,50 +195,68 @@ object NetworkBlocker {
             } catch (t: Throwable) {
                 continue
             }
-            if (clazz.isInterface) continue
+            hooked += hookEngineHierarchy(plugin, clazz)
+        }
+        if (hooked > 0) plugin.log("cronet hooked: $hooked methods")
+    }
 
-            for (method in clazz.declaredMethods) {
-                if (Modifier.isAbstract(method.modifiers)) continue
-                val params = method.parameterTypes
-                when (method.name) {
-                    "newUrlRequestBuilder", "newBidirectionalStreamBuilder" -> {
-                        if (params.isEmpty() || params[0] != String::class.java) continue
-                        try {
-                            XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                                override fun beforeHookedMethod(param: MethodHookParam) {
-                                    if (!plugin.prefs.airplaneMode) return
-                                    val url = param.args.firstOrNull() as? String ?: return
-                                    val host = hostOfUrl(url)
-                                    if (!shouldBlock(host)) return
-                                    plugin.log("airplane: blocked cronet ${host ?: "unknown"}")
-                                    param.args[0] = BLOCKED_URL
-                                }
-                            })
-                            hooked++
-                        } catch (t: Throwable) {
-                            plugin.log("cronet hook ${clazz.name}#${method.name}: ${t.message}")
-                        }
+    internal fun hookEngineHierarchy(plugin: PluginEntry, startClass: Class<*>): Int {
+        var hooked = 0
+        var clazz: Class<*>? = startClass
+        while (clazz != null && clazz != Any::class.java) {
+            if (!clazz.isInterface && hookedEngines.add(clazz)) {
+                val added = hookEngineClass(plugin, clazz)
+                hooked += added
+                if (added > 0) plugin.log("cronet runtime hooked: ${clazz.name} ($added methods)")
+            }
+            clazz = clazz.superclass
+        }
+        return hooked
+    }
+
+    private fun hookEngineClass(plugin: PluginEntry, clazz: Class<*>): Int {
+        var hooked = 0
+        for (method in clazz.declaredMethods) {
+            if (Modifier.isAbstract(method.modifiers)) continue
+            val params = method.parameterTypes
+            when (method.name) {
+                "newUrlRequestBuilder", "newBidirectionalStreamBuilder" -> {
+                    if (params.isEmpty() || params[0] != String::class.java) continue
+                    try {
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!plugin.prefs.airplaneMode) return
+                                val url = param.args.firstOrNull() as? String ?: return
+                                val host = hostOfUrl(url)
+                                if (!shouldBlock(host)) return
+                                plugin.log("airplane: blocked cronet ${host ?: "unknown"}")
+                                param.args[0] = BLOCKED_URL
+                            }
+                        })
+                        hooked++
+                    } catch (t: Throwable) {
+                        plugin.log("cronet hook ${clazz.name}#${method.name}: ${t.message}")
                     }
-                    "openConnection" -> {
-                        if (params.isEmpty() || params[0] != URL::class.java) continue
-                        try {
-                            XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                                override fun beforeHookedMethod(param: MethodHookParam) {
-                                    if (!plugin.prefs.airplaneMode) return
-                                    val target = param.args.firstOrNull() as? URL
-                                    if (!shouldBlockUrl(target)) return
-                                    plugin.log("airplane: blocked cronet openConnection ${target?.host}")
-                                    throw IOException("KeyFlux airplane mode")
-                                }
-                            })
-                            hooked++
-                        } catch (t: Throwable) {
-                            plugin.log("cronet openConnection hook ${clazz.name}: ${t.message}")
-                        }
+                }
+                "openConnection" -> {
+                    if (params.isEmpty() || params[0] != URL::class.java) continue
+                    try {
+                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun beforeHookedMethod(param: MethodHookParam) {
+                                if (!plugin.prefs.airplaneMode) return
+                                val target = param.args.firstOrNull() as? URL
+                                if (!shouldBlockUrl(target)) return
+                                plugin.log("airplane: blocked cronet openConnection ${target?.host}")
+                                throw IOException("KeyFlux airplane mode")
+                            }
+                        })
+                        hooked++
+                    } catch (t: Throwable) {
+                        plugin.log("cronet openConnection hook ${clazz.name}: ${t.message}")
                     }
                 }
             }
         }
-        if (hooked > 0) plugin.log("cronet hooked: $hooked methods")
+        return hooked
     }
 }

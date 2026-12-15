@@ -40,32 +40,32 @@ internal object SectionProfile {
         fun id(name: String): Int
     }
 
-    // Header resource names as the build's resources hold them. Measured from
-    // 18.8.3.1022711984 (aapt2 dump resources). Not derived from anything at
-    // runtime: on some devices getIdentifier answers 0 for every name, and the
-    // fallback has to exist before that happens.
+    // Header resource ids as the build's resources hold them. Measured from
+    // 18.8.3.1022711984 and 18.8.4.1022711984 (aapt2 dump resources; identical
+    // resources.arsc). Not derived at runtime: on some devices getIdentifier
+    // answers 0 for every name, and the fallback has to exist before that.
     private class Measured(
         val versionCode: Long,
         val versionName: String,
         val ids: Map<String, Int>
     )
 
+    private val headers188 = mapOf(
+        "settings_header_language" to 0x7f140a6d,
+        "settings_header_preferences" to 0x7f140a71,
+        "settings_header_theme" to 0x7f140a76,
+        "settings_header_correction" to 0x7f140a65,
+        "settings_header_clipboard" to 0x7f140a64,
+        "settings_header_expression" to 0x7f140a68,
+        "settings_header_privacy" to 0x7f140a72,
+        "settings_header_help_and_feedback" to 0x7f140a6b,
+        "settings_header_about" to 0x7f140a61,
+        "settings_header_rate_us" to 0x7f140a73
+    )
+
     private val measured = listOf(
-        Measured(
-            176125038L, "18.8.3.1022711984",
-            mapOf(
-                "settings_header_language" to 0x7f140a6d,
-                "settings_header_preferences" to 0x7f140a71,
-                "settings_header_theme" to 0x7f140a76,
-                "settings_header_correction" to 0x7f140a65,
-                "settings_header_clipboard" to 0x7f140a64,
-                "settings_header_expression" to 0x7f140a68,
-                "settings_header_privacy" to 0x7f140a72,
-                "settings_header_help_and_feedback" to 0x7f140a6b,
-                "settings_header_about" to 0x7f140a61,
-                "settings_header_rate_us" to 0x7f140a73
-            )
-        )
+        Measured(176125038L, "18.8.3.1022711984", headers188),
+        Measured(176125094L, "18.8.4.1022711984", headers188)
     )
 
     fun measuredIds(versionCode: Long): Map<String, Int> =

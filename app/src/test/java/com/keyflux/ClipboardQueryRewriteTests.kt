@@ -89,4 +89,69 @@ class ClipboardQueryRewriteTests {
         val r = rewrite("type = ?", args, "timestamp DESC")
         assertSame(args, r.selectionArgs)
     }
+
+    @Test
+    fun `retention limit helper returns now for forever and clamps positive spans`() {
+        assertEquals(now, ClipboardHooker.resolveRetentionLimitMillis(-1L, now))
+        assertEquals(threeDays, ClipboardHooker.resolveRetentionLimitMillis(threeDays, now))
+        assertEquals(now, ClipboardHooker.resolveRetentionLimitMillis(now + 10_000L, now))
+    }
+
+    @Test
+    fun `delete rewrite updates timestamp cutoff for expiration deletes only`() {
+        val forever = ClipboardHooker.rewriteDelete("item_type = ? AND timestamp < ?", arrayOf("0", "999"), -1L, now)
+        assertEquals(listOf("0", "0"), forever!!.toList())
+
+        val bounded = ClipboardHooker.rewriteDelete("timestamp <= ?", arrayOf("999"), threeDays, now)
+        assertEquals(listOf((now - threeDays).toString()), bounded!!.toList())
+
+        // manual delete by _id must never be touched
+        assertNull(ClipboardHooker.rewriteDelete("_id = ?", arrayOf("42"), -1L, now))
+    }
+
+    @Test
+    fun `takeUpToDistinctGroups keeps more than five items and groups shared timestamps`() {
+        val items = listOf(
+            "a1" to 100L, "a2" to 100L, // same copy event (multi-entity)
+            "b" to 90L, "c" to 80L, "d" to 70L, "e" to 60L, "f" to 50L, "g" to 40L
+        )
+        val kept = ClipboardHooker.takeUpToDistinctGroups(items, 6) { it.second }
+        assertEquals(listOf("a1", "a2", "b", "c", "d", "e", "f"), kept.map { it.first })
+
+        val capped3 = ClipboardHooker.takeUpToDistinctGroups(items, 3) { it.second }
+        assertEquals(listOf("a1", "a2", "b", "c"), capped3.map { it.first })
+
+        // null timestamps count individually instead of collapsing into one group
+        val nulls = listOf("n1" to null, "n2" to null, "n3" to null)
+        assertEquals(2, ClipboardHooker.takeUpToDistinctGroups(nulls, 2) { it.second }.size)
+    }
+
+    @Test
+    fun `buildClipList honours clipSize past 5 and preserves headers when requested`() {
+        val unpinned = (1..12).map { "u$it" to it.toLong() }
+        val pinned = listOf("p1" to 100L, "p2" to 200L)
+        val promo = listOf("w1" to 1L)
+        val hdrRecent = "HDR_RECENT" to -1L
+        val hdrPinned = "HDR_PINNED" to -2L
+        val hdrPromo = "HDR_PROMO" to -3L
+
+        val withHeaders = ClipboardHooker.buildClipList(
+            unpinned, pinned, promo,
+            clipSize = 9, includeHeaders = true,
+            hdrRecent, hdrPinned, hdrPromo
+        ) { it.second }
+        assertEquals(
+            listOf("HDR_RECENT", "u1", "u2", "u3", "u4", "u5", "u6", "u7", "u8", "u9",
+                "HDR_PINNED", "p1", "p2", "HDR_PROMO", "w1"),
+            withHeaders.map { it.first }
+        )
+
+        val noHeaders = ClipboardHooker.buildClipList(
+            unpinned, pinned, promo,
+            clipSize = 100, includeHeaders = false,
+            hdrRecent, hdrPinned, hdrPromo
+        ) { it.second }
+        assertEquals(15, noHeaders.size)
+        assertFalse(noHeaders.contains(hdrRecent))
+    }
 }

@@ -54,6 +54,18 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     @Volatile
     private var listenersResolved = false
 
+    @Volatile
+    private var persistentField: java.lang.reflect.Field? = null
+
+    @Volatile
+    private var enabledSetter: Method? = null
+
+    @Volatile
+    private var enabledField: java.lang.reflect.Field? = null
+
+    @Volatile
+    private var boolRolesResolved = false
+
     private companion object {
         const val MAX_CHILDREN = 512
 
@@ -293,7 +305,24 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     private fun isPreference(obj: Any): Boolean {
         var clazz: Class<*>? = obj.javaClass
         while (clazz != null) {
-            if (clazz.name == "androidx.preference.Preference") return true
+            val name = clazz.name
+            if (name == "androidx.preference.Preference" ||
+                name == "android.preference.Preference" ||
+                name == "android.support.v7.preference.Preference"
+            ) return true
+            clazz = clazz.superclass
+        }
+        return false
+    }
+
+    internal fun isPreferenceGroup(obj: Any): Boolean {
+        var clazz: Class<*>? = obj.javaClass
+        while (clazz != null) {
+            val name = clazz.name
+            if (name == "androidx.preference.PreferenceGroup" ||
+                name == "android.preference.PreferenceGroup" ||
+                name == "android.support.v7.preference.PreferenceGroup"
+            ) return true
             clazz = clazz.superclass
         }
         return false
@@ -452,6 +481,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     }
 
     fun getPreferenceCount(group: Any): Int {
+        if (!isPreferenceGroup(group)) return 0
         childList(group)?.let { return it.size }
 
         try {
@@ -466,6 +496,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     }
 
     fun getPreference(group: Any, index: Int): Any? {
+        if (!isPreferenceGroup(group)) return null
         childList(group)?.let { items ->
             if (index in items.indices) return items[index]
         }
@@ -478,15 +509,19 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
         indexGetter?.takeIf { it.declaringClass.isAssignableFrom(group.javaClass) }?.let { cached ->
             try {
-                fire(group, cached, index)?.let { return it }
+                fire(group, cached, index)?.takeIf(::isPreference)?.let { return it }
             } catch (t: Throwable) {
                 // rescan
             }
         }
 
+        // Only accept methods whose return type is not a JDK String/CharSequence,
+        // and verify the returned object is actually a Preference so a random
+        // (int)->Object helper can never be cached or recursed into.
         val method = findMethod(group, null) {
             it.parameterTypes.size == 1 && it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                !it.returnType.isPrimitive && it.returnType != Void.TYPE
+                !it.returnType.isPrimitive && it.returnType != Void.TYPE &&
+                !CharSequence::class.java.isAssignableFrom(it.returnType)
         } ?: return null
 
         val value = try {
@@ -495,6 +530,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
             null
         } ?: return null
 
+        if (!isPreference(value)) return null
         indexGetter = method
         return value
     }
@@ -690,27 +726,88 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     }
 
     fun setPreferenceChecked(pref: Any, checked: Boolean) {
-        write(pref, "setChecked", null, checked, { method ->
-            isBoolSetter(method) && method.name.lowercase() !in SKIP_BOOL_SETTERS
-        }, rank = "checked")
+        try {
+            XposedHelpers.callMethod(pref, "setChecked", checked)
+            return
+        } catch (t: Throwable) {
+            // probe TwoStatePreference subclass setters only (never Preference itself)
+        }
+        var clazz: Class<*>? = pref.javaClass
+        val candidates = ArrayList<Method>()
+        while (clazz != null && clazz != Any::class.java &&
+            clazz.name != "androidx.preference.Preference" &&
+            clazz.name != "android.preference.Preference" &&
+            clazz.name != "android.support.v7.preference.Preference"
+        ) {
+            for (method in clazz.declaredMethods) {
+                if (isBoolSetter(method) && method.name.lowercase() !in SKIP_BOOL_SETTERS) {
+                    candidates.add(method)
+                }
+            }
+            clazz = clazz.superclass
+        }
+        val ordered = candidates.sortedByDescending { it.name.lowercase().contains("checked") }
+        for (method in ordered) {
+            try {
+                fire(pref, method, checked)
+                log("setChecked via ${method.name}")
+                return
+            } catch (t: Throwable) {
+                // try next
+            }
+        }
+        log("setChecked failed")
     }
 
     fun setPreferenceEnabled(pref: Any, enabled: Boolean) {
-        val ok = write(pref, "setEnabled", null, enabled, { method ->
-            method.parameterTypes.size == 1 &&
-                method.parameterTypes[0] == Boolean::class.javaPrimitiveType && isVoid(method)
-        }, rank = "enabled")
-        if (!ok) log("setPreferenceEnabled failed")
+        enabledSetter?.let { setter ->
+            try {
+                fire(pref, setter, enabled)
+                return
+            } catch (t: Throwable) {
+                // fall through
+            }
+        }
+        try {
+            XposedHelpers.callMethod(pref, "setEnabled", enabled)
+            return
+        } catch (t: Throwable) {
+            // try resolved field
+        }
+        enabledField?.let { field ->
+            try {
+                field.setBoolean(pref, enabled)
+                return
+            } catch (t: Throwable) {
+                // fall through
+            }
+        }
+        log("setPreferenceEnabled failed")
     }
 
-    // boolean setters that take a boxed Boolean are bridge methods of other
-    // overloads on this build, so a primitive-only setter is used
+    // R8 often strips setPersistent(boolean) completely because Gboard only sets
+    // android:persistent from XML; write the resolved mPersistent field directly.
     fun setPreferencePersistent(pref: Any, persistent: Boolean) {
-        val ok = write(pref, "setPersistent", null, persistent, { method ->
-            method.parameterTypes.size == 1 &&
-                method.parameterTypes[0] == Boolean::class.javaPrimitiveType && isVoid(method)
-        })
-        if (!ok) log("setPreferencePersistent failed")
+        try {
+            XposedHelpers.callMethod(pref, "setPersistent", persistent)
+            return
+        } catch (t: Throwable) {
+            // fall through to backing field
+        }
+        persistentField?.let { field ->
+            try {
+                field.setBoolean(pref, persistent)
+                return
+            } catch (t: Throwable) {
+                // fall through
+            }
+        }
+        try {
+            XposedHelpers.setBooleanField(pref, "mPersistent", persistent)
+            return
+        } catch (t: Throwable) {
+            log("setPreferencePersistent failed")
+        }
     }
 
     // --- discovery ---
@@ -922,6 +1019,143 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
             log("text roles: title=${titleMethod?.name}($titleField) summary=${summaryMethod?.name}($summaryField)")
         } catch (t: Throwable) {
             log("resolveTextRoles failed: ${t.message}")
+        }
+    }
+
+    // Resolves mPersistent and setEnabled/mEnabled on obfuscated Preference classes.
+    // On R8 builds setPersistent is stripped and calling an arbitrary (Z)V setter hits
+    // TwoStatePreference#setChecked or Preference#notifyDependencyChange instead.
+    fun resolveBoolRoles(screen: Any, preferenceClass: Class<*>, context: Context) {
+        if (boolRolesResolved) return
+        try {
+            val boolFields = preferenceClass.declaredFields
+                .filter { it.type == Boolean::class.javaPrimitiveType }
+                .onEach { it.isAccessible = true }
+            val boolGetters = preferenceClass.declaredMethods
+                .filter { it.parameterTypes.isEmpty() && it.returnType == Boolean::class.javaPrimitiveType }
+                .onEach { it.isAccessible = true }
+            val boolSetters = preferenceClass.declaredMethods
+                .filter(::isBoolSetter)
+                .onEach { it.isAccessible = true }
+
+            val probe = try {
+                newPreference(preferenceClass, context)
+            } catch (t: Throwable) {
+                null
+            }
+
+            if (probe != null) {
+                setRowKey(probe, "__keyflux_bool_probe__")
+
+                // isEnabled() = mEnabled && mDependencyMet && mParentDependencyMet:
+                // the unique ()Z getter on Preference whose value turns false when
+                // flipping any of 3 distinct true boolean fields.
+                val isEnabledMethod = boolGetters.firstOrNull { it.name == "isEnabled" }
+                    ?: boolGetters.firstOrNull { getter ->
+                        val base = runCatching { getter.invoke(probe) as? Boolean }.getOrNull()
+                        if (base != true) return@firstOrNull false
+                        var triggers = 0
+                        for (field in boolFields) {
+                            if (!field.getBoolean(probe)) continue
+                            try {
+                                field.setBoolean(probe, false)
+                                if (runCatching { getter.invoke(probe) as? Boolean }.getOrNull() == false) triggers++
+                            } finally {
+                                field.setBoolean(probe, true)
+                            }
+                        }
+                        triggers >= 3
+                    }
+
+                val namedEnabled = boolSetters.firstOrNull { it.name == "setEnabled" }
+                if (namedEnabled != null) {
+                    enabledSetter = namedEnabled
+                } else if (isEnabledMethod != null) {
+                    val probe2 = runCatching { newPreference(preferenceClass, context) }.getOrNull()
+                    if (probe2 != null) {
+                        for (setter in boolSetters) {
+                            val before = boolFields.associateWith { it.getBoolean(probe2) }
+                            val turnedOff = try {
+                                setter.invoke(probe2, false)
+                                runCatching { isEnabledMethod.invoke(probe2) as? Boolean }.getOrNull() == false
+                            } catch (t: Throwable) {
+                                false
+                            }
+                            if (turnedOff) {
+                                val changed = boolFields.firstOrNull { it.getBoolean(probe2) != before[it] }
+                                val turnedBackOn = try {
+                                    setter.invoke(probe2, true)
+                                    runCatching { isEnabledMethod.invoke(probe2) as? Boolean }.getOrNull() == true
+                                } catch (t: Throwable) {
+                                    false
+                                }
+                                if (turnedBackOn) {
+                                    enabledSetter = setter
+                                    enabledField = changed
+                                    break
+                                }
+                            }
+                            for ((field, orig) in before) field.setBoolean(probe2, orig)
+                        }
+                    }
+                }
+
+                // shouldPersist() = mPreferenceManager != null && mPersistent && hasKey().
+                // Header rows in Gboard's main screen declare android:persistent="false",
+                // so copy the screen's PreferenceManager onto the fresh probe (where
+                // mPersistent defaults to true) and see which getter/field tracks it.
+                persistentField = boolFields.firstOrNull { it.name == "mPersistent" }
+                if (persistentField == null) {
+                    val attached = headerRows(screen).firstOrNull() ?: screen
+                    val managerFields = preferenceClass.declaredFields
+                        .filter { !it.type.isPrimitive && it.type != String::class.java &&
+                            !CharSequence::class.java.isAssignableFrom(it.type) &&
+                            !android.content.Context::class.java.isAssignableFrom(it.type) }
+                        .onEach { it.isAccessible = true }
+                    val baseBefore = boolGetters.associateWith { g ->
+                        runCatching { g.invoke(probe) as? Boolean }.getOrNull()
+                    }
+                    for (refField in managerFields) {
+                        val mgr = runCatching { refField.get(attached) }.getOrNull() ?: continue
+                        if (runCatching { refField.get(probe) }.getOrNull() != null) continue
+                        try {
+                            refField.set(probe, mgr)
+                            val shouldPersist = boolGetters.firstOrNull { it.name == "shouldPersist" }
+                                ?: boolGetters.firstOrNull { g ->
+                                    baseBefore[g] == false &&
+                                        runCatching { g.invoke(probe) as? Boolean }.getOrNull() == true
+                                }
+                            if (shouldPersist != null) {
+                                for (field in boolFields) {
+                                    if (!field.getBoolean(probe)) continue
+                                    val flips = try {
+                                        field.setBoolean(probe, false)
+                                        runCatching { shouldPersist.invoke(probe) as? Boolean }.getOrNull() == false
+                                    } catch (t: Throwable) {
+                                        false
+                                    } finally {
+                                        field.setBoolean(probe, true)
+                                    }
+                                    if (flips) {
+                                        persistentField = field
+                                        break
+                                    }
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            // not the manager field
+                        } finally {
+                            runCatching { refField.set(probe, null) }
+                        }
+                        if (persistentField != null) break
+                    }
+                }
+            }
+
+            if (persistentField != null || enabledSetter != null) boolRolesResolved = true
+            log("bool roles: persistent=${persistentField?.name} enabled=${enabledSetter?.name}(${enabledField?.name})")
+        } catch (t: Throwable) {
+            log("resolveBoolRoles failed: ${t.message}")
         }
     }
 

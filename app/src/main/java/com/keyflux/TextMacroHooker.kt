@@ -2,6 +2,7 @@ package com.keyflux
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedHelpers
@@ -82,6 +83,28 @@ object TextMacroHooker {
     fun shouldExpandDateMacro(committed: String, before: String): Boolean =
         committed == " " && before.endsWith(TRIGGER)
 
+    internal fun takeLastCodePoints(text: String, count: Int): String {
+        if (count <= 0 || text.isEmpty()) return ""
+        var i = text.length
+        var left = count
+        while (i > 0 && left > 0) {
+            i = Character.offsetByCodePoints(text, i, -1)
+            left--
+        }
+        return text.substring(i)
+    }
+
+    internal fun takeFirstCodePoints(text: String, count: Int): String {
+        if (count <= 0 || text.isEmpty()) return ""
+        var i = 0
+        var left = count
+        while (i < text.length && left > 0) {
+            i = Character.offsetByCodePoints(text, i, 1)
+            left--
+        }
+        return text.substring(0, i)
+    }
+
     class Handler(
         private val plugin: PluginEntry,
         private val original: InputConnection
@@ -119,7 +142,11 @@ object TextMacroHooker {
                 tryExpand(text, cursor)?.let { return it }
                 recordCommit(text)
             } else if (method.name == "deleteSurroundingText" && args != null && args.size >= 2) {
-                recordDelete(args)
+                recordDelete(args, inCodePoints = false)
+            } else if (method.name == "deleteSurroundingTextInCodePoints" && args != null && args.size >= 2) {
+                recordDelete(args, inCodePoints = true)
+            } else if (method.name == "sendKeyEvent" && args != null && args.isNotEmpty()) {
+                recordKeyDelete(args[0] as? KeyEvent)
             }
 
             return try {
@@ -231,19 +258,53 @@ object TextMacroHooker {
             if (s.isNotEmpty() && s.length <= UndoStack.MAX_COMMIT) undoStack.recordCommit(s)
         }
 
-        private fun recordDelete(args: Array<out Any?>?) {
+        private fun recordDelete(args: Array<out Any?>?, inCodePoints: Boolean) {
             if (args == null || !plugin.prefs.enableUndo || plugin.isCurrentFieldSecure) return
             val before = args.getOrNull(0) as? Int ?: 0
             val after = args.getOrNull(1) as? Int ?: 0
             if (before <= 0 && after <= 0) return
+            val leftChars = if (inCodePoints) minOf(before * 2, UndoStack.MAX_COMMIT) else before
+            val rightChars = if (inCodePoints) minOf(after * 2, UndoStack.MAX_COMMIT) else after
             val (b, a) = try {
-                val left = if (before > 0) original.getTextBeforeCursor(before, 0)?.toString() ?: "" else ""
-                val right = if (after > 0) original.getTextAfterCursor(after, 0)?.toString() ?: "" else ""
-                left to right
+                val rawLeft = if (leftChars > 0) original.getTextBeforeCursor(leftChars, 0)?.toString() ?: "" else ""
+                val rawRight = if (rightChars > 0) original.getTextAfterCursor(rightChars, 0)?.toString() ?: "" else ""
+                if (inCodePoints) {
+                    takeLastCodePoints(rawLeft, before) to takeFirstCodePoints(rawRight, after)
+                } else {
+                    rawLeft to rawRight
+                }
             } catch (t: Throwable) {
                 "" to ""
             }
             if (b.isNotEmpty() || a.isNotEmpty()) undoStack.recordDelete(b, a)
+        }
+
+        // Gboard sends KEYCODE_DEL / KEYCODE_FORWARD_DEL for single-tap backspace
+        // in both WebViews and EditTexts rather than deleteSurroundingText.
+        private fun recordKeyDelete(event: KeyEvent?) {
+            if (event == null || event.action != KeyEvent.ACTION_DOWN) return
+            if (!plugin.prefs.enableUndo || plugin.isCurrentFieldSecure) return
+            val forward = when (event.keyCode) {
+                KeyEvent.KEYCODE_DEL -> false
+                KeyEvent.KEYCODE_FORWARD_DEL -> true
+                else -> return
+            }
+            try {
+                val selected = original.getSelectedText(0)?.toString().orEmpty()
+                if (selected.isNotEmpty()) {
+                    if (selected.length <= UndoStack.MAX_COMMIT) undoStack.recordDelete(selected, "")
+                    return
+                }
+                if (forward) {
+                    val right = takeFirstCodePoints(original.getTextAfterCursor(2, 0)?.toString().orEmpty(), 1)
+                    if (right.isNotEmpty()) undoStack.recordDelete("", right)
+                } else {
+                    val left = takeLastCodePoints(original.getTextBeforeCursor(2, 0)?.toString().orEmpty(), 1)
+                    if (left.isNotEmpty()) undoStack.recordDelete(left, "")
+                }
+            } catch (t: Throwable) {
+                // ignore broken connection
+            }
         }
 
         // commitText result when a macro trigger fired, null to continue normally

@@ -9,11 +9,11 @@ package com.keyflux
 // the newest profile plus a dex scan, never a made-up list.
 internal object VersionCatalog {
 
-    // 18.8.3.1022711984, versionCode 176125038. From a byte scan of
-    // classes*.dex (see .opencode/plan/flag-audit-18.8.3.txt). Every other flag
-    // that build dropped was removed from the catalog; this one survives there
-    // because 18.6.x still ships it.
-    private val absentIn1883: Set<String> = setOf(
+    // 18.8.3.1022711984 (176125038) and 18.8.4.1022711984 (176125094). From a
+    // byte scan of classes*.dex (see .opencode/plan/flag-audit-18.8.3.txt).
+    // Every other flag dropped in 18.8.x was removed from the catalog; this
+    // one survives there because 18.6.x still ships it.
+    private val absentIn188: Set<String> = setOf(
         "enable_emoji_predictor_tflite_engine"
     )
 
@@ -29,7 +29,8 @@ internal object VersionCatalog {
     // Every build that was scanned. Flags and anchors both come from this table,
     // so a new build is added once and both features follow.
     val known: Map<Long, Profile> = listOf(
-        Profile(176125038L, "18.8.3.1022711984", "release", absentIn1883)
+        Profile(176125038L, "18.8.3.1022711984", "release", absentIn188),
+        Profile(176125094L, "18.8.4.1022711984", "release", absentIn188)
     ).associateBy { it.versionCode }
 
     // Above the newest known build the table stops being evidence: a later

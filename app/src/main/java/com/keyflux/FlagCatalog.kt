@@ -105,7 +105,8 @@ object FlagCatalog {
         "voice_donation_confirm_banner"
     )
 
-    // always forced off, the clipboard chips feature they belonged to is gone
+    // Forced on when ClipboardHooker hooks the unified clip list loader, and
+    // forced off as a fallback so legacy SQLite limit rewriting stays active.
     val clipboardDefaultDisabledFlags: List<String> = listOf(
         "enable_clipboard_query_refactoring"
     )

@@ -187,6 +187,12 @@ class FlagOverrideBehaviorTests {
 
     @Test fun `clipboard query refactoring is forced off without a toggle`() {
         assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_clipboard_query_refactoring", emptyMap()))
+        assertEquals(
+            true,
+            FlagsOverrideManager.evaluateFlagOverride(
+                "enable_clipboard_query_refactoring", emptyMap(), clipboardListHooked = true
+            )
+        )
     }
 
     // --- Language tags special handling ---

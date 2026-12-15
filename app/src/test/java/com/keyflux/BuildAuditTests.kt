@@ -23,15 +23,19 @@ class BuildAuditTests {
     @Test
     fun `a toggle with one surviving flag stays available`() {
         // tflite kept the nwp engine, lost the emoji predictor
-        assertTrue(VersionCatalog.toggleAvailable("keyflux_enable_tflite_engine", 176125038L))
-        assertEquals(1, VersionCatalog.absentFlags("keyflux_enable_tflite_engine", 176125038L).size)
+        for (code in listOf(176125038L, 176125094L)) {
+            assertTrue(VersionCatalog.toggleAvailable("keyflux_enable_tflite_engine", code))
+            assertEquals(1, VersionCatalog.absentFlags("keyflux_enable_tflite_engine", code).size)
+        }
     }
 
     @Test
     fun `profile never marks a present flag as missing`() {
-        val missing = VersionCatalog.missingFor(176125038L, emptySet())
-        assertFalse(missing.contains("enable_writing_tools_v2"))
-        assertTrue(missing.contains("enable_emoji_predictor_tflite_engine"))
+        for (code in listOf(176125038L, 176125094L)) {
+            val missing = VersionCatalog.missingFor(code, emptySet())
+            assertFalse(missing.contains("enable_writing_tools_v2"))
+            assertTrue(missing.contains("enable_emoji_predictor_tflite_engine"))
+        }
     }
 
     @Test

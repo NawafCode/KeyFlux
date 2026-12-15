@@ -10,9 +10,14 @@ class VersionCatalogTests {
     private val absent = VersionCatalog.known[176125038L]!!.absent
 
     @Test
-    fun `18 dot 8 dot 3 profile is the one the dex audit produced`() {
+    fun `18 dot 8 dot 3 and 18 dot 8 dot 4 profiles match their dex audits`() {
         assertEquals(176125038L, VersionCatalog.known[176125038L]!!.versionCode)
+        assertEquals(176125094L, VersionCatalog.known[176125094L]!!.versionCode)
+        assertEquals("18.8.4.1022711984", VersionCatalog.newestKnown()?.versionName)
         assertEquals(1, absent.size)
+        assertEquals(absent, VersionCatalog.known[176125094L]!!.absent)
+        assertTrue(VersionCatalog.isExact(176125094L))
+        assertEquals("18.8.4.1022711984", VersionCatalog.profileName(176125094L))
     }
 
     @Test

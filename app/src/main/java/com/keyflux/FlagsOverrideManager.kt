@@ -47,7 +47,8 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
             name: String,
             prefs: Map<String, Any>,
             versionCode: Long = -1L,
-            perApp: ((String) -> Boolean?)? = null
+            perApp: ((String) -> Boolean?)? = null,
+            clipboardListHooked: Boolean = false
         ): Any? {
             val profile = if (versionCode > 0) VersionCatalog.forVersion(versionCode) else null
             if (profile != null && !profile.present(name)) return null
@@ -57,7 +58,11 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
             val on: Any = if (listFlag) "*" else true
             val off: Any = if (listFlag) "" else false
 
-            if (name in FlagCatalog.clipboardDefaultDisabledFlags) return off
+            // Route clipboard loading through the unified loader when hooked;
+            // otherwise keep the legacy SQLite limit path.
+            if (name in FlagCatalog.clipboardDefaultDisabledFlags) {
+                return if (clipboardListHooked) on else off
+            }
 
             // privacy wins over every feature toggle and per-app profile
             if (prefs["keyflux_enable_privacy"] == true) {
@@ -153,9 +158,13 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
         extractFlagName(obj).also { if (it == null) log("no flag name on ${obj.javaClass.name}") }
 
     internal fun evaluateFlagOverride(name: String): Any? =
-        evaluateFlagOverride(name, plugin.prefs.prefsMap, plugin.versionCode) { flag ->
-            PerAppProfiles.overrideFor(plugin.profiles, plugin.currentPackage, flag)
-        }
+        evaluateFlagOverride(
+            name,
+            plugin.prefs.prefsMap,
+            plugin.versionCode,
+            perApp = { flag -> PerAppProfiles.overrideFor(plugin.profiles, plugin.currentPackage, flag) },
+            clipboardListHooked = ClipboardHooker.listHooked
+        )
 
     // Records what this build lacks. Complements the catalog table: the dex
     // scan still catches names no profile knows about.

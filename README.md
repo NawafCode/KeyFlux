@@ -32,7 +32,7 @@ It exposes selected hidden or experimental Gboard feature flags, expands clipboa
 * **Settings & Diagnostics**
   * Injects KeyFlux settings under a dedicated `KeyFlux` header in Gboard settings.
   * **Feature status report** — lists every feature with the actual runtime state (works, works partially, off, missing in this build, or broken hook) plus reach caveats.
-  * **Supported versions & update check** — shows measured Gboard builds and checks the latest GitHub release of `NawafCode/KeyFlux` (cached for six hours; skipped when Airplane Mode is enabled).
+  * **Supported versions & update check** — shows measured Gboard builds, checks `NawafCode/KeyFlux` releases on GitHub (via conditional ETag requests; skipped when Airplane Mode is enabled), displays an automatic update banner at the top of KeyFlux settings when a newer release exists, and opens an in-settings dialog with release notes and direct APK download.
 
 ## What KeyFlux does NOT do
 
@@ -51,7 +51,7 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 | Hook frameworks | [Vector](https://github.com/NawafCode/Vector) recommended; LSPosed-compatible frameworks may work with varying behavior |
 | Architecture | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
 | Android versions | 5.1 (API 22) and newer; LSPosed itself needs 8.1+ |
-| Gboard versions | Measured on `18.8.3.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
+| Gboard versions | Measured on `18.8.3.1022711984` and `18.8.4.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
 * Some Gboard flags are controlled remotely by Google and may not activate even when forced locally.
 * On Samsung ROMs running Gboard, Samsung clipboard reads (`SemClipboardManager`) are hooked alongside the AOSP manager; other OEM clipboard forks are not covered.
@@ -86,7 +86,7 @@ export KEYFLUX_KEY_PASS=...
 
 ## Privacy
 
-KeyFlux does not log clipboard contents, macro expansions, or sensitive text, and its APK declares no `INTERNET` permission. The only network call is the cached GitHub release check run inside the keyboard settings screen (and skipped when Airplane Mode is enabled).
+KeyFlux does not log clipboard contents, macro expansions, or sensitive text, and its APK declares no `INTERNET` permission. The only network call is the conditional ETag GitHub release check against `NawafCode/KeyFlux` (skipped when Airplane Mode is enabled).
 
 ## Troubleshooting
 

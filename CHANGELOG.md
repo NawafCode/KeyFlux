@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.3] - 2026-12-15
+
+### Added
+- **Gboard 18.8.4 support**: measured `18.8.4.1022711984` (`176125094`) in `VersionCatalog` and `SectionProfile`.
+- **In-settings GitHub updates**: shows an automatic update banner at the top of the KeyFlux section when a newer release is published on `NawafCode/KeyFlux`, plus an in-settings releases dialog with changelogs, on-demand refresh (using conditional ETag requests), GitHub link, and direct APK download.
+
+### Fixed
+- **Clipboard capacity & retention**: hooked Gboard's unified clipboard list loader (`ClipboardContentProviderUtils`) and adapter trim method (`ClipboardAdapter`) via DexKit to replace hardcoded 5-unpinned / 100-total caps and `clipboard_unpinned_item_threshold_time` cutoffs with `keyflux_clip_size` and `keyflux_clip_days`; hooked `getUnpinnedItemTimeLimitInMilliSeconds` and expiration `delete` queries so unpinned items are not purged after one hour.
+- **Airplane Mode Cronet & HttpEngine**: hooked `CronetEngine$Builder#build`, `ExperimentalCronetEngine$Builder#build`, and `HttpEngine$Builder#build` so dynamically loaded GMS Cronet Dynamite and Mainline engines are blocked at runtime.
+- **Settings UI & reflection**: resolved obfuscated `mPersistent` and `setEnabled` roles cleanly, applied initial switch state after attaching so toggles sync with `keyflux_prefs.xml` without writing to Gboard's default prefs, guarded leaf preferences against traversal SIGSEGV (`FontSizeSliderPreference`), and fixed KeyFlux rows disappearing after returning from settings subscreens.
+- **Undo / redo with Backspace**: recorded `sendKeyEvent` (`KEYCODE_DEL` / `KEYCODE_FORWARD_DEL`) and `deleteSurroundingTextInCodePoints` deletions with surrogate-pair safety.
+
 ## [1.1.2] - 2026-12-12
 
 ### Fixed

@@ -43,8 +43,10 @@ class PluginEntry : IXposedHookLoadPackage {
         const val SP_KEY_FLAG_MISSING = "SP_KEY_FLAG_MISSING"
         private const val SP_KEY_MODULE_VERSION = "SP_KEY_MODULE_VERSION"
         private const val SP_KEY_CACHE_SCHEMA = "SP_KEY_CACHE_SCHEMA"
-        private const val CACHE_SCHEMA = 2
+        private const val CACHE_SCHEMA = 4
         private const val SP_KEY_CLIP_PROVIDER = "SP_KEY_CLIP_PROVIDER"
+        private const val SP_KEY_CLIP_RETENTION = "SP_KEY_CLIP_RETENTION"
+        private const val SP_KEY_CLIP_TRIM = "SP_KEY_CLIP_TRIM"
         private const val SP_KEY_TELEMETRY_METHODS = "SP_KEY_TELEMETRY_METHODS"
         private const val SP_KEY_CRONET_CLASSES = "SP_KEY_CRONET_CLASSES"
 
@@ -204,6 +206,17 @@ class PluginEntry : IXposedHookLoadPackage {
             logAlways("prefs: log=${prefs.logSwitch} secure=${prefs.secureClipboard} size=${prefs.clipboardTextSize}")
 
             val sp = prefs.getSafeSharedPreferences(context, "keyflux_hook")
+
+            // Quietly refresh GitHub releases in the background (ETag-cached,
+            // 15-min interval, skipped in Airplane Mode) so any new release on
+            // NawafCode/KeyFlux shows the top banner on the first settings open.
+            if (!prefs.airplaneMode) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    UpdateChecker.syncWithCache(sp, minIntervalMs = 15L * 60 * 1000).onFailure { e ->
+                        log("background update check: ${e.message}")
+                    }
+                }
+            }
             val cachedVersion = sp.getLong("SP_KEY_VERSION", -1L)
             val cachedModule = sp.getInt(SP_KEY_MODULE_VERSION, -1)
             val cachedSchema = sp.getInt(SP_KEY_CACHE_SCHEMA, -1)
@@ -216,6 +229,8 @@ class PluginEntry : IXposedHookLoadPackage {
                     .remove("SP_KEY_METHOD_READ_CONFIG")
                     .remove(SP_KEY_FLAG_MISSING)
                     .remove(SP_KEY_CLIP_PROVIDER)
+                    .remove(SP_KEY_CLIP_RETENTION)
+                    .remove(SP_KEY_CLIP_TRIM)
                     .remove(SP_KEY_TELEMETRY_METHODS)
                     .remove(SP_KEY_CRONET_CLASSES)
                     .apply()
@@ -227,6 +242,8 @@ class PluginEntry : IXposedHookLoadPackage {
             var hasTelemetryCache = false
             var hasFlagCache = false
             var hasCronetCache = false
+            var hasClipRetentionCache = false
+            var hasClipTrimCache = false
 
             if (cacheValid) {
                 if (sp.contains(SP_KEY_FLAG_MISSING)) {
@@ -253,6 +270,16 @@ class PluginEntry : IXposedHookLoadPackage {
                     ClipboardHooker.finishRetention(this, classLoader, sp.getString(SP_KEY_CLIP_PROVIDER, null))
                 }
 
+                if (sp.contains(SP_KEY_CLIP_RETENTION)) {
+                    ClipboardHooker.hookRetentionLimit(this, classLoader, sp.getString(SP_KEY_CLIP_RETENTION, null))
+                    hasClipRetentionCache = true
+                }
+
+                if (sp.contains(SP_KEY_CLIP_TRIM)) {
+                    ClipboardHooker.hookAdapterTrim(this, classLoader, sp.getString(SP_KEY_CLIP_TRIM, null))
+                    hasClipTrimCache = true
+                }
+
                 if (sp.contains(SP_KEY_TELEMETRY_METHODS)) {
                     val cachedTelemetry = sp.getStringSet(SP_KEY_TELEMETRY_METHODS, null)?.toSet() ?: emptySet()
                     if (cachedTelemetry.isEmpty()) {
@@ -273,9 +300,11 @@ class PluginEntry : IXposedHookLoadPackage {
             val needReadConfig = !readConfigHooked
             val needFlags = !hasFlagCache
             val needClip = !ClipboardHooker.retentionHooked
+            val needClipRetention = !hasClipRetentionCache
+            val needClipTrim = !hasClipTrimCache
             val needTelemetry = !hasTelemetryCache
             val needCronet = !hasCronetCache
-            if (!needReadConfig && !needFlags && !needClip && !needTelemetry && !needCronet) return
+            if (!needReadConfig && !needFlags && !needClip && !needClipRetention && !needClipTrim && !needTelemetry && !needCronet) return
 
             val dexReady = loadDexkit(context)
 
@@ -321,6 +350,18 @@ class PluginEntry : IXposedHookLoadPackage {
                         val provider = ClipboardHooker.findProviderInDex(bridge) { log(it) }
                         editor.putString(SP_KEY_CLIP_PROVIDER, provider.orEmpty())
                         ClipboardHooker.finishRetention(this@PluginEntry, classLoader, provider)
+                    }
+
+                    if (needClipRetention) {
+                        val retentionMethod = ClipboardHooker.findRetentionMethodInDex(bridge) { log(it) }
+                        editor.putString(SP_KEY_CLIP_RETENTION, retentionMethod.orEmpty())
+                        ClipboardHooker.hookRetentionLimit(this@PluginEntry, classLoader, retentionMethod)
+                    }
+
+                    if (needClipTrim) {
+                        val trimMethod = ClipboardHooker.findAdapterTrimMethodInDex(bridge) { log(it) }
+                        editor.putString(SP_KEY_CLIP_TRIM, trimMethod.orEmpty())
+                        ClipboardHooker.hookAdapterTrim(this@PluginEntry, classLoader, trimMethod)
                     }
 
                     if (needTelemetry) {

@@ -110,16 +110,20 @@ class ReportTests {
     }
 
     @Test
-    fun `supported versions lists the measured build`() {
-        val known = VersionCatalog.known.values
-        assertEquals(1, known.size)
-        assertEquals("18.8.3.1022711984", known.first().versionName)
-        assertEquals("release", known.first().kind)
+    fun `supported versions lists the measured builds`() {
+        val known = VersionCatalog.known.values.sortedByDescending { it.versionCode }
+        assertEquals(2, known.size)
+        assertEquals("18.8.4.1022711984", known[0].versionName)
+        assertEquals("release", known[0].kind)
+        assertEquals("18.8.3.1022711984", known[1].versionName)
+        assertEquals("release", known[1].kind)
     }
 
     @Test
-    fun `section ids are pinned for the measured build`() {
+    fun `section ids are pinned for the measured builds`() {
         assertEquals(0x7f140a6d, SectionProfile.measuredIds(176125038L)["settings_header_language"])
+        assertEquals(0x7f140a6d, SectionProfile.measuredIds(176125094L)["settings_header_language"])
+        assertEquals(0x7f140a76, SectionProfile.measuredIds(176125094L)["settings_header_theme"])
     }
 
     @Test

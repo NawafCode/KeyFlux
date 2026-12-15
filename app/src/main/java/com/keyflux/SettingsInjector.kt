@@ -8,10 +8,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -29,9 +31,9 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
     private val prefUI get() = plugin.prefUI
 
     private companion object {
-        const val KEY_LAST_CHECK = "SP_KEY_UPDATE_CHECKED_AT"
-        const val KEY_LAST_TAG = "SP_KEY_UPDATE_TAG"
-        const val CHECK_INTERVAL_MS = 6L * 60 * 60 * 1000
+        // ETag conditional requests return 304 for free on GitHub, so a short
+        // cooldown lets new releases show up quickly without burning quota.
+        const val CHECK_INTERVAL_MS = 60L * 1000
     }
 
     private fun log(str: String) = plugin.log(str)
@@ -134,20 +136,26 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         log("screen: headers=${headers.size} marker=$hasMarker injected=$injected " +
             "keyField=${prefUI.rowKeyFieldName}")
         if (!PluginEntry.shouldInjectSettings(hasMarker, injected)) return
-        if (screen in plugin.injectedScreens) return
+        // When row keys are readable, `injected` already tells whether this screen
+        // holds KeyFlux rows; re-inflating the same PreferenceScreen after returning
+        // from a sub-screen wipes them out, so allow re-injection then.
+        if (prefUI.rowKeyFieldName == null && screen in plugin.injectedScreens) return
         inject(screen, context, classLoader)
         plugin.injectedScreens.add(screen)
         if (plugin.prefs.logSwitch) log("after inject: ${prefUI.headerKeys(screen).size} keyed rows")
     }
 
-    private fun dump(group: Any, indent: String) {
+    private fun dump(group: Any, indent: String, depth: Int = 0) {
+        if (depth > 8 || !prefUI.isPreferenceGroup(group)) return
         for (i in 0 until prefUI.getPreferenceCount(group)) {
             val pref = prefUI.getPreference(group, i) ?: continue
             // Field names matter as much as the key here: a null key means the
             // key accessor was guessed wrong, not that the row is empty.
             val strings = prefUI.stringFields(pref).joinToString(",") { "${it.first}=${it.second}" }
             log("${indent}${pref.javaClass.name} key=${prefUI.getPreferenceKey(pref)} fields=[$strings]")
-            if (prefUI.getPreferenceCount(pref) > 0) dump(pref, "$indent  ")
+            if (prefUI.isPreferenceGroup(pref) && prefUI.getPreferenceCount(pref) > 0) {
+                dump(pref, "$indent  ", depth + 1)
+            }
         }
     }
 
@@ -169,6 +177,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         }
         prefUI.resolveTextRoles(screen, prefClass, context)
         prefUI.resolveKeyAccessors(screen, prefClass, context)
+        prefUI.resolveBoolRoles(screen, prefClass, context)
         prefUI.resolveListenerFields(prefClass)
 
         fun attachListener(pref: Any, click: Boolean, handle: (Array<out Any?>?) -> Boolean) {
@@ -199,6 +208,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             prefUI.setPreferenceKey(pref, key)
             prefUI.setPreferenceTitle(pref, title)
             prefUI.setPreferenceSummary(pref, summary)
+            prefUI.setPreferencePersistent(pref, false)
             attachListener(pref, click = true) { onClick() }
             return pref
         }
@@ -217,13 +227,19 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             return pref
         }
 
+        val initialChecked = ArrayList<Pair<Any, Boolean>>()
+
         fun createSwitch(key: String, fallback: Boolean): Any {
             val pref = prefUI.newPreference(switchClass, context)
             prefUI.setPreferenceKey(pref, key)
             prefUI.setPreferenceTitle(pref, Localization.getString(key + "_title"))
             prefUI.setPreferenceSummary(pref, Localization.getString(key + "_summary"))
-            prefUI.setPreferenceChecked(pref, plugin.prefs.prefsMap[key] as? Boolean ?: fallback)
+            // Disable persistence before attaching so androidx never reads or writes
+            // Gboard's default SharedPreferences; checked is applied after attach so
+            // onSetInitialValue(null) cannot reset it to false.
+            val checked = plugin.prefs.prefsMap[key] as? Boolean ?: fallback
             prefUI.setPreferencePersistent(pref, false)
+            initialChecked.add(pref to checked)
 
             attachListener(pref, click = false) { args ->
                 val value = if (args?.size == 1) args[0] else args?.getOrNull(1)
@@ -382,52 +398,87 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             }
         }
 
-        // The row itself is created with "not checked yet" and is rewritten on
-        // the main thread once the background check returns.
+        // The row starts with the cached summary (or "not checked yet") and
+        // updates on the main thread when the background fetch finishes. Tapping
+        // it or the top update banner opens the in-settings releases dialog.
+        var updateRowPref: Any? = null
+        var hasTopUpdateBanner = false
+
+        fun createUpdateBanner(): Any? {
+            val sp = plugin.prefs.getSafeSharedPreferences(context, "keyflux_hook")
+            val releases = UpdateChecker.parseCache(sp.getString(UpdateChecker.KEY_UPDATE_RELEASES, null))
+            val latestTag = UpdateChecker.latestRelease(releases)?.tag
+                ?: sp.getString(UpdateChecker.KEY_LAST_TAG, null)
+                ?: return null
+            val localVersion = BuildConfig.VERSION_NAME
+            if (!UpdateChecker.newer(latestTag, localVersion)) return null
+
+            val title = try {
+                Localization.getString("update_banner_title").format(latestTag)
+            } catch (e: Exception) {
+                Localization.getString("update_banner_title")
+            }
+            val summary = try {
+                Localization.getString("update_banner_summary").format("v$localVersion")
+            } catch (e: Exception) {
+                Localization.getString("update_banner_summary")
+            }
+            hasTopUpdateBanner = true
+            return actionRow(PreferenceSpecs.KEY_UPDATE_BANNER, title, summary) {
+                showUpdatesDialog(context, updateRowPref)
+                true
+            }
+        }
+
         fun createUpdateRow(): Any {
-            val pref = actionRow(
+            lateinit var pref: Any
+            pref = actionRow(
                 PreferenceSpecs.KEY_UPDATE,
                 Localization.getString("update_title"),
                 Localization.getString("update_summary_unknown")
             ) {
-                // open the release the row is about, not the generic page
-                val url = plugin.prefs.getSafeSharedPreferences(context, "keyflux_hook")
-                    .getString("SP_KEY_UPDATE_PAGE", null)
-                    ?: "https://github.com/${UpdateChecker.REPO}/releases"
-                openUrl(context, url)
+                showUpdatesDialog(context, pref)
                 true
             }
+            updateRowPref = pref
             if (plugin.prefs.airplaneMode) {
                 prefUI.setPreferenceSummary(pref, Localization.getString("update_airplane"))
                 return pref
             }
             // KeyFlux's own version, not Gboard's: this compares module releases
             val localVersion = BuildConfig.VERSION_NAME
-            // One request per install: the answer does not change by the minute.
             val cached = plugin.prefs.getSafeSharedPreferences(context, "keyflux_hook")
-            val checkedAt = cached.getLong(KEY_LAST_CHECK, 0L)
-            val lastTag = cached.getString(KEY_LAST_TAG, null)
-            if (lastTag != null && System.currentTimeMillis() - checkedAt < CHECK_INTERVAL_MS) {
+            val checkedAt = cached.getLong(UpdateChecker.KEY_LAST_CHECK, 0L)
+            val lastTag = cached.getString(UpdateChecker.KEY_LAST_TAG, null)
+            val hasCachedList = cached.contains(UpdateChecker.KEY_UPDATE_RELEASES)
+            if (lastTag != null && hasCachedList) {
                 prefUI.setPreferenceSummary(pref, updateText(localVersion, lastTag))
-                return pref
+                if (System.currentTimeMillis() - checkedAt < CHECK_INTERVAL_MS) return pref
+            } else {
+                prefUI.setPreferenceSummary(pref, Localization.getString("update_checking"))
             }
             Thread {
-                val summary = UpdateChecker.fetchLatest().fold(
-                    onSuccess = { release ->
-                        cached.edit()
-                            .putLong(KEY_LAST_CHECK, System.currentTimeMillis())
-                            .putString(KEY_LAST_TAG, release.tag)
-                            .putString("SP_KEY_UPDATE_PAGE", release.pageUrl)
-                            .apply()
-                        updateText(localVersion, release.tag)
+                val res = UpdateChecker.syncWithCache(cached, minIntervalMs = CHECK_INTERVAL_MS)
+                val summary = res.fold(
+                    onSuccess = { releases ->
+                        val latest = UpdateChecker.latestRelease(releases)
+                        if (latest != null) updateText(localVersion, latest.tag)
+                        else Localization.getString("update_no_releases")
                     },
                     onFailure = { e ->
                         // a failed check is not cached, the next open retries
                         Localization.getString("update_failed").format(e.message ?: "?")
                     }
                 )
+                val discoveredNew = res.getOrNull()?.let(UpdateChecker::latestRelease)
+                    ?.takeIf { UpdateChecker.newer(it.tag, localVersion) }
                 val looper = Looper.getMainLooper()
-                if (looper != null) Handler(looper).post { prefUI.setPreferenceSummary(pref, summary) }
+                if (looper != null) Handler(looper).post {
+                    prefUI.setPreferenceSummary(pref, summary)
+                    if (discoveredNew != null && !hasTopUpdateBanner) {
+                        Toast.makeText(context, updateText(localVersion, discoveredNew.tag), Toast.LENGTH_LONG).show()
+                    }
+                }
             }.start()
             return pref
         }
@@ -459,6 +510,8 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             prefUI.setPreferenceEnabled(warn, false)
             mainRows.add(warn)
         }
+
+        createUpdateBanner()?.let { mainRows.add(it) }
 
         for (item in PreferenceSpecs.items) {
             // A toggle whose flags are all gone is a dead switch: showing it
@@ -526,6 +579,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
 
         attachGroup(PreferenceSpecs.KEY_MAIN_HEADER, "settings_header_main_title", mainRows)
         attachGroup(PreferenceSpecs.KEY_EXPERIMENTAL_HEADER, "settings_header_experimental_title", expRows)
+        for ((row, checked) in initialChecked) prefUI.setPreferenceChecked(row, checked)
     }
 
     // --- per-app profiles & custom macros dialogs ---
@@ -793,6 +847,130 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         } else {
             Localization.getString("update_latest")
         }
+
+    private fun showUpdatesDialog(context: Context, updatePref: Any?) {
+        val sp = plugin.prefs.getSafeSharedPreferences(context, "keyflux_hook")
+        val localVersion = BuildConfig.VERSION_NAME
+        val activity = context as? Activity
+        if (activity == null) {
+            val url = sp.getString(UpdateChecker.KEY_UPDATE_APK, null)
+                ?: sp.getString(UpdateChecker.KEY_UPDATE_PAGE, null)
+                ?: UpdateChecker.RELEASES_PAGE
+            openUrl(context, url)
+            return
+        }
+
+        val density = activity.resources.displayMetrics.density
+        val pad = (18 * density).toInt()
+        val bodyView = TextView(activity).apply {
+            textSize = 14f
+            setTextIsSelectable(true)
+        }
+        val openPageBtn = Button(activity).apply {
+            text = Localization.getString("update_open_github")
+            isAllCaps = false
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (10 * density).toInt(), pad, (6 * density).toInt())
+            addView(bodyView)
+            addView(
+                openPageBtn,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = (12 * density).toInt() }
+            )
+        }
+        val container = ScrollView(activity).apply { addView(content) }
+
+        var currentReleases = UpdateChecker.parseCache(sp.getString(UpdateChecker.KEY_UPDATE_RELEASES, null))
+        var primaryUrl = UpdateChecker.RELEASES_PAGE
+        var pageUrl = sp.getString(UpdateChecker.KEY_UPDATE_PAGE, null)?.takeIf(UpdateChecker::isSafeUrl)
+            ?: UpdateChecker.RELEASES_PAGE
+
+        fun installedLine(): String = try {
+            Localization.getString("update_installed_line").format("v$localVersion")
+        } catch (e: Exception) {
+            "v$localVersion"
+        }
+
+        var dialog: android.app.AlertDialog? = null
+
+        fun render(releases: List<UpdateChecker.Release>, statusOverride: String? = null) {
+            currentReleases = releases
+            val latest = UpdateChecker.latestRelease(releases)
+            pageUrl = latest?.pageUrl ?: sp.getString(UpdateChecker.KEY_UPDATE_PAGE, null) ?: UpdateChecker.RELEASES_PAGE
+            val apkUrl = latest?.apkUrl ?: sp.getString(UpdateChecker.KEY_UPDATE_APK, null)?.takeIf(UpdateChecker::isSafeUrl)
+            primaryUrl = apkUrl ?: pageUrl
+
+            val statusLine = statusOverride ?: when {
+                plugin.prefs.airplaneMode && latest == null -> Localization.getString("update_airplane")
+                latest != null -> updateText(localVersion, latest.tag)
+                else -> Localization.getString("update_summary_unknown")
+            }
+            bodyView.text = UpdateChecker.formatReleasesDialog(
+                releases = releases,
+                installedLine = installedLine(),
+                statusLine = statusLine,
+                emptyReleasesText = Localization.getString("update_no_releases"),
+                emptyNotesText = Localization.getString("update_no_notes")
+            )
+            openPageBtn.visibility = if (apkUrl != null) android.view.View.VISIBLE else android.view.View.GONE
+            dialog?.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.text =
+                Localization.getString(if (apkUrl != null) "update_download_apk" else "update_open_github")
+        }
+
+        openPageBtn.setOnClickListener { openUrl(activity, pageUrl) }
+
+        val built = android.app.AlertDialog.Builder(activity)
+            .setTitle(Localization.getString("update_dialog_title"))
+            .setView(container)
+            .setPositiveButton(Localization.getString("update_open_github")) { _, _ ->
+                openUrl(activity, primaryUrl)
+            }
+            .setNeutralButton(Localization.getString("update_check_now"), null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog = built
+
+        fun refreshFromGithub() {
+            if (plugin.prefs.airplaneMode) {
+                Toast.makeText(activity, Localization.getString("update_airplane"), Toast.LENGTH_SHORT).show()
+                return
+            }
+            render(currentReleases, Localization.getString("update_checking"))
+            Thread {
+                val res = UpdateChecker.syncWithCache(sp, minIntervalMs = 0L)
+                val looper = Looper.getMainLooper() ?: return@Thread
+                Handler(looper).post {
+                    res.fold(
+                        onSuccess = { fetched ->
+                            val latest = UpdateChecker.latestRelease(fetched)
+                            val rowSummary = if (latest != null) updateText(localVersion, latest.tag)
+                            else Localization.getString("update_no_releases")
+                            updatePref?.let { prefUI.setPreferenceSummary(it, rowSummary) }
+                            if (built.isShowing && !activity.isFinishing) render(fetched)
+                        },
+                        onFailure = { e ->
+                            val err = Localization.getString("update_failed").format(e.message ?: "?")
+                            updatePref?.let { prefUI.setPreferenceSummary(it, err) }
+                            if (built.isShowing && !activity.isFinishing) render(currentReleases, err)
+                        }
+                    )
+                }
+            }.start()
+        }
+
+        built.show()
+        render(currentReleases)
+        built.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+            refreshFromGithub()
+        }
+        if (currentReleases.isEmpty() && !plugin.prefs.airplaneMode) {
+            refreshFromGithub()
+        }
+    }
 
     private fun openUrl(context: Context, url: String): Boolean {
         if (!UpdateChecker.isSafeUrl(url)) {

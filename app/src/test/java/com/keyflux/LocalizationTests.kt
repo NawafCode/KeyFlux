@@ -175,8 +175,10 @@ class LocalizationTests {
         val en = Localization.translations["en"]!!
         val mustTranslate = listOf(
             "status_title", "state_on", "state_off", "update_title", "update_latest",
-            "update_airplane", "macro_manager_title", "macro_add", "profile_pick_app",
-            "status_note_incognito_voice", "status_missing_prefix", "profile_delete_confirm"
+            "update_airplane", "update_banner_title", "update_dialog_title",
+            "update_check_now", "update_download_apk", "macro_manager_title", "macro_add",
+            "profile_pick_app", "status_note_incognito_voice", "status_missing_prefix",
+            "profile_delete_confirm"
         )
         for ((lang, map) in Localization.translations) {
             if (lang == "en") continue

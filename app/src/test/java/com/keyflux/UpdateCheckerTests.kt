@@ -40,6 +40,7 @@ class UpdateCheckerTests {
     @Test
     fun `repo is the upstream one`() {
         assertEquals("NawafCode/KeyFlux", UpdateChecker.REPO)
+        assertEquals("https://github.com/NawafCode/KeyFlux/releases", UpdateChecker.RELEASES_PAGE)
     }
 
     @Test
@@ -62,5 +63,59 @@ class UpdateCheckerTests {
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("too large"))
         }
+    }
+
+    @Test
+    fun `cleanNotes strips markdown headings, bold, and bullet syntax`() {
+        val cleaned = UpdateChecker.cleanNotes("### What's New\r\n- **Clipboard** cap fixed\r\n* Gboard 18.8.4\n\n\n- Extra")
+        assertEquals("What's New\n• Clipboard cap fixed\n• Gboard 18.8.4\n\n• Extra", cleaned)
+        assertEquals("", UpdateChecker.cleanNotes("   "))
+    }
+
+    @Test
+    fun `selectApkUrl keeps only https apk assets`() {
+        val picked = UpdateChecker.selectApkUrl(
+            listOf(
+                "notes.txt" to "https://example.com/notes.txt",
+                "KeyFlux_insecure.apk" to "http://example.com/KeyFlux.apk",
+                "KeyFlux_release_1.1.3.apk" to "https://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/KeyFlux.apk"
+            )
+        )
+        assertEquals(
+            "https://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/KeyFlux.apk",
+            picked
+        )
+        assertNull(UpdateChecker.selectApkUrl(listOf("notes.txt" to "https://example.com/notes.txt")))
+    }
+
+    @Test
+    fun `latestRelease prefers stable release over prerelease`() {
+        val pre = UpdateChecker.Release("v1.2.0-rc1", "", UpdateChecker.RELEASES_PAGE, null, "2026-12-14", "", prerelease = true)
+        val stable = UpdateChecker.Release("v1.1.3", "", UpdateChecker.RELEASES_PAGE, null, "2026-12-13", "", prerelease = false)
+        assertEquals("v1.1.3", UpdateChecker.latestRelease(listOf(pre, stable))?.tag)
+        assertEquals("v1.2.0-rc1", UpdateChecker.latestRelease(listOf(pre))?.tag)
+        assertNull(UpdateChecker.latestRelease(emptyList()))
+    }
+
+    @Test
+    fun `formatReleasesDialog renders header, releases, and fallbacks`() {
+        val empty = UpdateChecker.formatReleasesDialog(
+            emptyList(), "Installed: v1.1.2", "Up to date", "No releases", "No notes"
+        )
+        assertTrue(empty.contains("Installed: v1.1.2"))
+        assertTrue(empty.contains("No releases"))
+
+        val withItems = UpdateChecker.formatReleasesDialog(
+            listOf(
+                UpdateChecker.Release("v1.1.3", "v1.1.3", UpdateChecker.RELEASES_PAGE, null, "2026-12-13", ""),
+                UpdateChecker.Release("v1.1.2", "Release 1.1.2", UpdateChecker.RELEASES_PAGE, null, "2026-12-12", "• Fix undo")
+            ),
+            "Installed: v1.1.2",
+            "Update available",
+            "No releases",
+            "No notes"
+        )
+        assertTrue(withItems.contains("v1.1.3  (2026-12-13)\nNo notes"))
+        assertTrue(withItems.contains("v1.1.2  (2026-12-12)\nRelease 1.1.2\n• Fix undo"))
     }
 }
