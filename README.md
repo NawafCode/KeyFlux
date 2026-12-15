@@ -32,7 +32,7 @@ It exposes selected hidden or experimental Gboard feature flags, expands clipboa
 * **Settings & Diagnostics**
   * Injects KeyFlux settings under a dedicated `KeyFlux` header in Gboard settings.
   * **Feature status report** — lists every feature with the actual runtime state (works, works partially, off, missing in this build, or broken hook) plus reach caveats.
-  * **Supported versions & update check** — shows measured Gboard builds, checks `NawafCode/KeyFlux` releases on GitHub (via conditional ETag requests; skipped when Airplane Mode is enabled), displays an automatic update banner at the top of KeyFlux settings when a newer release exists, and opens an in-settings dialog with release notes and direct APK download.
+  * **Supported versions & update check** — shows measured Gboard builds, checks `NawafCode/KeyFlux` releases on GitHub (via conditional ETag requests; skipped when Airplane Mode is enabled), displays an automatic update banner at the top of KeyFlux settings when a newer release exists, and downloads/installs verified release APKs directly from the in-settings changelog dialog without opening a browser.
 
 ## What KeyFlux does NOT do
 
@@ -86,7 +86,7 @@ export KEYFLUX_KEY_PASS=...
 
 ## Privacy
 
-KeyFlux does not log clipboard contents, macro expansions, or sensitive text, and its APK declares no `INTERNET` permission. The only network call is the conditional ETag GitHub release check against `NawafCode/KeyFlux` (skipped when Airplane Mode is enabled).
+KeyFlux does not log clipboard contents, macro expansions, or sensitive text. Its `INTERNET` and `REQUEST_INSTALL_PACKAGES` permissions are used solely for conditional ETag GitHub release checks and user-confirmed APK updates downloaded directly from `https://github.com/NawafCode/KeyFlux/releases/download/` (both skipped when Airplane Mode is enabled).
 
 ## Troubleshooting
 

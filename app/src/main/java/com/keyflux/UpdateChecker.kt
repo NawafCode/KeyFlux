@@ -3,8 +3,11 @@ package com.keyflux
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 
 // Update check against the releases API of the upstream repo.
@@ -16,9 +19,19 @@ internal object UpdateChecker {
 
     const val REPO = "NawafCode/KeyFlux"
     const val RELEASES_PAGE = "https://github.com/$REPO/releases"
+    private const val RELEASES_DOWNLOAD_PREFIX = "https://github.com/$REPO/releases/download/"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page="
     private const val MAX_BODY_BYTES = 512 * 1024
+    private const val MAX_APK_BYTES = 25 * 1024 * 1024L
+    private const val MAX_REDIRECTS = 5
     private const val MAX_NOTES_CHARS = 2000
+
+    private val ALLOWED_DOWNLOAD_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    )
 
     const val KEY_LAST_CHECK = "SP_KEY_UPDATE_CHECKED_AT"
     const val KEY_LAST_TAG = "SP_KEY_UPDATE_TAG"
@@ -34,6 +47,123 @@ internal object UpdateChecker {
 
     fun isSafeUrl(url: String?): Boolean =
         !url.isNullOrBlank() && url.trim().startsWith("https://", ignoreCase = true)
+
+    // Only accept APK URLs hosted under this repo's GitHub Releases download path.
+    fun isAllowedApkUrl(url: String?): Boolean {
+        val trimmed = url?.trim() ?: return false
+        return trimmed.startsWith(RELEASES_DOWNLOAD_PREFIX, ignoreCase = true) &&
+            trimmed.endsWith(".apk", ignoreCase = true)
+    }
+
+    fun isAllowedDownloadHost(url: String?): Boolean {
+        if (!isSafeUrl(url)) return false
+        val host = try {
+            URI(url!!.trim()).host?.lowercase()
+        } catch (t: Throwable) {
+            null
+        } ?: return false
+        return host in ALLOWED_DOWNLOAD_HOSTS
+    }
+
+    fun hasZipMagic(header: ByteArray): Boolean =
+        header.size >= 4 &&
+            header[0] == 0x50.toByte() &&
+            header[1] == 0x4B.toByte() &&
+            header[2] == 0x03.toByte() &&
+            header[3] == 0x04.toByte()
+
+    // Downloads a release APK into destFile while checking every redirect host,
+    // capping total bytes, and verifying ZIP magic before moving it into place.
+    fun downloadApk(
+        apkUrl: String,
+        destFile: File,
+        isCancelled: () -> Boolean = { false },
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }
+    ): Result<File> = try {
+        if (!isAllowedApkUrl(apkUrl)) {
+            throw IllegalArgumentException("disallowed apk url")
+        }
+        var current = apkUrl.trim()
+        var conn: HttpURLConnection? = null
+        try {
+            var hops = 0
+            while (true) {
+                if (isCancelled()) throw InterruptedException("cancelled")
+                if (!isAllowedDownloadHost(current)) throw IllegalArgumentException("disallowed redirect host")
+                val next = (URL(current).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("User-Agent", "KeyFlux")
+                }
+                val code = next.responseCode
+                if (code in 301..303 || code == 307 || code == 308) {
+                    val loc = next.getHeaderField("Location")
+                    next.disconnect()
+                    if (loc.isNullOrBlank() || ++hops > MAX_REDIRECTS) {
+                        throw IllegalStateException("redirect failed ($code)")
+                    }
+                    current = URL(URL(current), loc).toString()
+                    continue
+                }
+                if (code != HttpURLConnection.HTTP_OK) {
+                    next.disconnect()
+                    throw IllegalStateException("HTTP $code")
+                }
+                conn = next
+                break
+            }
+
+            val active = conn!!
+            val total = active.getHeaderField("Content-Length")?.toLongOrNull()
+                ?: active.contentLength.toLong()
+            if (total > MAX_APK_BYTES) throw IllegalStateException("apk too large")
+
+            destFile.parentFile?.mkdirs()
+            val tmp = File(destFile.parentFile, destFile.name + ".part")
+            val header = ByteArray(4)
+            var headerFilled = 0
+            var downloaded = 0L
+
+            try {
+                active.inputStream.use { input ->
+                    FileOutputStream(tmp).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            if (isCancelled()) throw InterruptedException("cancelled")
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (headerFilled < 4) {
+                                val take = minOf(n, 4 - headerFilled)
+                                System.arraycopy(buf, 0, header, headerFilled, take)
+                                headerFilled += take
+                            }
+                            downloaded += n
+                            if (downloaded > MAX_APK_BYTES) throw IllegalStateException("apk too large")
+                            output.write(buf, 0, n)
+                            onProgress(downloaded, total)
+                        }
+                    }
+                }
+                if (headerFilled < 4 || !hasZipMagic(header)) {
+                    throw IllegalStateException("invalid apk file")
+                }
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                Result.success(destFile)
+            } catch (t: Throwable) {
+                tmp.delete()
+                throw t
+            }
+        } finally {
+            conn?.disconnect()
+        }
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
 
     internal fun readBounded(stream: InputStream, maxBytes: Int = MAX_BODY_BYTES): String {
         val out = ByteArrayOutputStream()

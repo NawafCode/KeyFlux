@@ -118,4 +118,29 @@ class UpdateCheckerTests {
         assertTrue(withItems.contains("v1.1.3  (2026-12-13)\nNo notes"))
         assertTrue(withItems.contains("v1.1.2  (2026-12-12)\nRelease 1.1.2\n• Fix undo"))
     }
+
+    @Test
+    fun `isAllowedApkUrl restricts downloads to official KeyFlux GitHub releases`() {
+        assertTrue(UpdateChecker.isAllowedApkUrl("https://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/KeyFlux_1.1.3.apk"))
+        assertFalse(UpdateChecker.isAllowedApkUrl("https://github.com/OtherUser/KeyFlux/releases/download/v1.1.3/KeyFlux.apk"))
+        assertFalse(UpdateChecker.isAllowedApkUrl("http://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/KeyFlux.apk"))
+        assertFalse(UpdateChecker.isAllowedApkUrl("https://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/notes.txt"))
+        assertFalse(UpdateChecker.isAllowedApkUrl(null))
+    }
+
+    @Test
+    fun `isAllowedDownloadHost allows only GitHub release CDN hosts over https`() {
+        assertTrue(UpdateChecker.isAllowedDownloadHost("https://github.com/NawafCode/KeyFlux/releases/download/v1.1.3/a.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadHost("https://release-assets.githubusercontent.com/abc/a.apk"))
+        assertTrue(UpdateChecker.isAllowedDownloadHost("https://objects.githubusercontent.com/abc/a.apk"))
+        assertFalse(UpdateChecker.isAllowedDownloadHost("http://release-assets.githubusercontent.com/abc/a.apk"))
+        assertFalse(UpdateChecker.isAllowedDownloadHost("https://evil.example.com/a.apk"))
+    }
+
+    @Test
+    fun `hasZipMagic accepts PK archive header only`() {
+        assertTrue(UpdateChecker.hasZipMagic(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00)))
+        assertFalse(UpdateChecker.hasZipMagic(byteArrayOf(0x50, 0x4B, 0x03)))
+        assertFalse(UpdateChecker.hasZipMagic("<html>err</html>".toByteArray()))
+    }
 }

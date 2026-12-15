@@ -885,7 +885,8 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         val container = ScrollView(activity).apply { addView(content) }
 
         var currentReleases = UpdateChecker.parseCache(sp.getString(UpdateChecker.KEY_UPDATE_RELEASES, null))
-        var primaryUrl = UpdateChecker.RELEASES_PAGE
+        var latestApkUrl: String? = null
+        var latestTag = ""
         var pageUrl = sp.getString(UpdateChecker.KEY_UPDATE_PAGE, null)?.takeIf(UpdateChecker::isSafeUrl)
             ?: UpdateChecker.RELEASES_PAGE
 
@@ -900,9 +901,11 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         fun render(releases: List<UpdateChecker.Release>, statusOverride: String? = null) {
             currentReleases = releases
             val latest = UpdateChecker.latestRelease(releases)
+            latestTag = latest?.tag ?: sp.getString(UpdateChecker.KEY_LAST_TAG, null).orEmpty()
             pageUrl = latest?.pageUrl ?: sp.getString(UpdateChecker.KEY_UPDATE_PAGE, null) ?: UpdateChecker.RELEASES_PAGE
-            val apkUrl = latest?.apkUrl ?: sp.getString(UpdateChecker.KEY_UPDATE_APK, null)?.takeIf(UpdateChecker::isSafeUrl)
-            primaryUrl = apkUrl ?: pageUrl
+            val apkUrl = (latest?.apkUrl ?: sp.getString(UpdateChecker.KEY_UPDATE_APK, null))
+                ?.takeIf(UpdateChecker::isAllowedApkUrl)
+            latestApkUrl = apkUrl
 
             val statusLine = statusOverride ?: when {
                 plugin.prefs.airplaneMode && latest == null -> Localization.getString("update_airplane")
@@ -927,7 +930,12 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             .setTitle(Localization.getString("update_dialog_title"))
             .setView(container)
             .setPositiveButton(Localization.getString("update_open_github")) { _, _ ->
-                openUrl(activity, primaryUrl)
+                val apk = latestApkUrl
+                if (apk != null && UpdateChecker.isAllowedApkUrl(apk)) {
+                    launchInAppUpdate(activity, apk, latestTag)
+                } else {
+                    openUrl(activity, pageUrl)
+                }
             }
             .setNeutralButton(Localization.getString("update_check_now"), null)
             .setNegativeButton(android.R.string.cancel, null)
@@ -969,6 +977,26 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         }
         if (currentReleases.isEmpty() && !plugin.prefs.airplaneMode) {
             refreshFromGithub()
+        }
+    }
+
+    private fun launchInAppUpdate(context: Context, apkUrl: String, tag: String) {
+        if (plugin.prefs.airplaneMode) {
+            Toast.makeText(context, Localization.getString("update_airplane"), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val intent = Intent()
+            .setClassName(BuildConfig.APPLICATION_ID, "${BuildConfig.APPLICATION_ID}.UpdateInstallerActivity")
+            .putExtra(UpdateInstallerActivity.EXTRA_APK_URL, apkUrl)
+            .putExtra(UpdateInstallerActivity.EXTRA_TAG, tag)
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (t: Throwable) {
+            log("in-app updater launch failed: ${t.message}")
+            openUrl(context, apkUrl)
         }
     }
 
