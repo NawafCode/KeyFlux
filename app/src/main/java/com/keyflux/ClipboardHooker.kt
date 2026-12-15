@@ -1,16 +1,14 @@
 package com.keyflux
 
-import android.app.AndroidAppHelper
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.CancellationSignal
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.XposedHelpers.findAndHookMethod
+import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Field
@@ -184,7 +182,7 @@ object ClipboardHooker {
     private fun findKnownProvider(cl: ClassLoader, log: (String) -> Unit): Class<*>? {
         providerName?.let { cached ->
             try {
-                return XposedHelpers.findClass(cached, cl)
+                return Reflect.findClass(cached, cl)
             } catch (t: Throwable) {
                 providerName = null
             }
@@ -192,7 +190,7 @@ object ClipboardHooker {
 
         for (name in knownProviders) {
             try {
-                val found = XposedHelpers.findClass(name, cl)
+                val found = Reflect.findClass(name, cl)
                 if (!isProvider(found)) {
                     log("$name is not a ContentProvider, skipped")
                     continue
@@ -270,14 +268,12 @@ object ClipboardHooker {
         }
         if (method.returnType != Long::class.javaPrimitiveType) return
         plugin.tryHook("ClipboardRetentionLimit") {
-            XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    param.result = resolveRetentionLimitMillis(
-                        plugin.prefs.clipboardTextTime,
-                        System.currentTimeMillis()
-                    )
-                }
-            })
+            plugin.hookMethod("ClipboardRetentionLimit", method) {
+                resolveRetentionLimitMillis(
+                    plugin.prefs.clipboardTextTime,
+                    System.currentTimeMillis()
+                )
+            }
             plugin.log("retention limit hooked: ${method.declaringClass.name}#${method.name}")
         }
         hookClipListLoader(plugin, method.declaringClass)
@@ -355,10 +351,10 @@ object ClipboardHooker {
         copyOfMethod.isAccessible = true
 
         plugin.tryHook("ClipboardListLoader") {
-            XposedBridge.hookMethod(loadMethod, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val ctx = param.args.getOrNull(0) as? Context ?: return
-                    val includeHeaders = param.args.getOrNull(1) as? Boolean ?: return
+            plugin.hookMethod("ClipboardListLoader", loadMethod) { chain ->
+                val ctx = chain.args.getOrNull(0) as? Context
+                val includeHeaders = chain.args.getOrNull(1) as? Boolean
+                if (ctx != null && includeHeaders != null) {
                     try {
                         val now = System.currentTimeMillis()
                         val clipTime = plugin.prefs.clipboardTextTime
@@ -368,32 +364,36 @@ object ClipboardHooker {
                             "(item_type & 1) = 0 AND (item_type & 2) = 0 AND timestamp >= ?",
                             arrayOf(minTime.toString()),
                             "timestamp DESC"
-                        ) as? List<*> ?: return
+                        ) as? List<*>
                         val pinned = queryMethod.invoke(
                             null, ctx, "(item_type & 1) != 0", null, "timestamp DESC"
-                        ) as? List<*> ?: return
+                        ) as? List<*>
                         val promo = queryMethod.invoke(
                             null, ctx, "(item_type & 1) = 0 AND (item_type & 2) != 0", null, "timestamp DESC"
-                        ) as? List<*> ?: return
+                        ) as? List<*>
 
-                        @Suppress("UNCHECKED_CAST")
-                        val built = buildClipList(
-                            unpinned = unpinned as List<Any>,
-                            pinned = pinned as List<Any>,
-                            promo = promo as List<Any>,
-                            clipSize = plugin.prefs.clipboardTextSize,
-                            includeHeaders = includeHeaders,
-                            recentHeader = meta.recentHeader,
-                            pinnedHeader = meta.pinnedHeader,
-                            promoHeader = meta.promoHeader,
-                            timestampOf = meta::timestampOf
-                        )
-                        param.result = copyOfMethod.invoke(null, built) ?: return
+                        if (unpinned != null && pinned != null && promo != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            val built = buildClipList(
+                                unpinned = unpinned as List<Any>,
+                                pinned = pinned as List<Any>,
+                                promo = promo as List<Any>,
+                                clipSize = plugin.prefs.clipboardTextSize,
+                                includeHeaders = includeHeaders,
+                                recentHeader = meta.recentHeader,
+                                pinnedHeader = meta.pinnedHeader,
+                                promoHeader = meta.promoHeader,
+                                timestampOf = meta::timestampOf
+                            )
+                            val copied = copyOfMethod.invoke(null, built)
+                            if (copied != null) return@hookMethod copied
+                        }
                     } catch (t: Throwable) {
                         plugin.log("clip list loader fallback: ${t.message}")
                     }
                 }
-            })
+                chain.proceed()
+            }
             listHookedFlag.set(true)
             plugin.log("clip list loader hooked: ${utilsClass.name}#${loadMethod.name}")
         }
@@ -456,35 +456,37 @@ object ClipboardHooker {
         }?.apply { isAccessible = true }
 
         plugin.tryHook("ClipboardAdapterTrim") {
-            XposedBridge.hookMethod(trimMethod, object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val adapter = param.thisObject ?: return
-                    val meta = clipItemMeta ?: return
+            plugin.hookMethod("ClipboardAdapterTrim", trimMethod) { chain ->
+                val adapter = chain.thisObject
+                val meta = clipItemMeta
+                if (adapter != null && meta != null) {
                     try {
                         @Suppress("UNCHECKED_CAST")
-                        val items = itemsField.get(adapter) as? MutableList<Any?> ?: return
-                        val pinnedIdx = items.indexOf(meta.pinnedHeader)
-                        if (pinnedIdx < 1) return
-                        val unpinnedCount = pinnedIdx - 1
-                        if (unpinnedCount > 0) {
-                            val unpinned = items.subList(1, pinnedIdx)
-                            val keep = takeUpToDistinctGroups(
-                                unpinned, plugin.prefs.clipboardTextSize, meta::timestampOf
-                            ).size
-                            if (unpinnedCount > keep) {
-                                for (i in unpinnedCount downTo (keep + 1)) {
-                                    items.removeAt(i)
+                        val items = itemsField.get(adapter) as? MutableList<Any?>
+                        val pinnedIdx = items?.indexOf(meta.pinnedHeader) ?: -1
+                        if (items != null && pinnedIdx >= 1) {
+                            val unpinnedCount = pinnedIdx - 1
+                            if (unpinnedCount > 0) {
+                                val unpinned = items.subList(1, pinnedIdx)
+                                val keep = takeUpToDistinctGroups(
+                                    unpinned, plugin.prefs.clipboardTextSize, meta::timestampOf
+                                ).size
+                                if (unpinnedCount > keep) {
+                                    for (i in unpinnedCount downTo (keep + 1)) {
+                                        items.removeAt(i)
+                                    }
+                                    recountMethod?.invoke(adapter)
+                                    notifyChangedMethod?.invoke(adapter)
                                 }
-                                recountMethod?.invoke(adapter)
-                                notifyChangedMethod?.invoke(adapter)
                             }
+                            return@hookMethod null
                         }
-                        param.result = null
                     } catch (t: Throwable) {
                         plugin.log("adapter trim fallback: ${t.message}")
                     }
                 }
-            })
+                chain.proceed()
+            }
             plugin.log("adapter trim hooked: ${adapterClass.name}#${trimMethod.name}")
         }
     }
@@ -516,7 +518,7 @@ object ClipboardHooker {
         if (retentionHookedFlag.get()) return
         if (!className.isNullOrEmpty()) {
             val provider = try {
-                XposedHelpers.findClass(className, classLoader).takeIf(::isProvider)
+                Reflect.findClass(className, classLoader).takeIf(::isProvider)
             } catch (t: Throwable) {
                 null
             }
@@ -570,11 +572,7 @@ object ClipboardHooker {
         if (plugin.isCurrentFieldSecure) return true
         if (clip == null) return false
 
-        val context = try {
-            AndroidAppHelper.currentApplication()
-        } catch (t: Throwable) {
-            null
-        } ?: plugin.appContext
+        val context = plugin.appContext ?: Reflect.currentApplication()
 
         // No text can be read: blocking every app's clipboard read on a
         // context we do not own is worse than the leak, and it hid real reads
@@ -604,60 +602,70 @@ object ClipboardHooker {
         return false
     }
 
-    private fun readCurrentClip(param: XC_MethodHook.MethodHookParam): ClipData? = try {
-        XposedHelpers.callMethod(param.thisObject, "getPrimaryClip") as? ClipData
+    private fun readCurrentClip(chain: XposedInterface.Chain): ClipData? = try {
+        (chain.thisObject as? ClipboardManager)?.primaryClip
     } catch (t: Throwable) {
         null
     }
 
     private fun hookClipboardManager(plugin: PluginEntry, cl: ClassLoader) {
         plugin.tryHook("ClipboardManager#getPrimaryClip") {
-            findAndHookMethod("android.content.ClipboardManager", cl, "getPrimaryClip",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            if (shouldBlock(plugin, param.result as? ClipData)) {
-                                plugin.log("blocked getPrimaryClip")
-                                param.result = null
-                            }
-                        } catch (t: Throwable) {
-                            plugin.log("getPrimaryClip hook: ${t.message}")
-                        }
+            plugin.hookMethod(
+                "ClipboardManager#getPrimaryClip",
+                "android.content.ClipboardManager",
+                cl,
+                "getPrimaryClip"
+            ) { chain ->
+                val result = chain.proceed()
+                try {
+                    if (shouldBlock(plugin, result as? ClipData)) {
+                        plugin.log("blocked getPrimaryClip")
+                        return@hookMethod null
                     }
-                })
+                } catch (t: Throwable) {
+                    plugin.log("getPrimaryClip hook: ${t.message}")
+                }
+                result
+            }
         }
 
         plugin.tryHook("ClipboardManager#hasPrimaryClip") {
-            findAndHookMethod("android.content.ClipboardManager", cl, "hasPrimaryClip",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            if (param.result != true || !plugin.prefs.secureClipboard) return
-                            if (plugin.isCurrentFieldSecure) {
-                                plugin.log("blocked hasPrimaryClip")
-                                param.result = false
-                                return
-                            }
-                            // getPrimaryClip runs through our hook above; null means it
-                            // blocked the clip (or nothing is readable).
-                            if (readCurrentClip(param) == null) {
-                                plugin.log("blocked hasPrimaryClip")
-                                param.result = false
-                            }
-                        } catch (t: Throwable) {
-                            plugin.log("hasPrimaryClip hook: ${t.message}")
-                        }
+            plugin.hookMethod(
+                "ClipboardManager#hasPrimaryClip",
+                "android.content.ClipboardManager",
+                cl,
+                "hasPrimaryClip"
+            ) { chain ->
+                val result = chain.proceed()
+                try {
+                    if (result != true || !plugin.prefs.secureClipboard) return@hookMethod result
+                    if (plugin.isCurrentFieldSecure) {
+                        plugin.log("blocked hasPrimaryClip")
+                        return@hookMethod false
                     }
-                })
+                    // getPrimaryClip runs through our hook above; null means it
+                    // blocked the clip (or nothing is readable).
+                    if (readCurrentClip(chain) == null) {
+                        plugin.log("blocked hasPrimaryClip")
+                        return@hookMethod false
+                    }
+                } catch (t: Throwable) {
+                    plugin.log("hasPrimaryClip hook: ${t.message}")
+                }
+                result
+            }
         }
 
         plugin.tryHook("ClipboardManager#getPrimaryClipDescription") {
-            findAndHookMethod("android.content.ClipboardManager", cl, "getPrimaryClipDescription",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (plugin.isCurrentFieldSecure && plugin.prefs.secureClipboard) param.result = null
-                    }
-                })
+            plugin.hookMethod(
+                "ClipboardManager#getPrimaryClipDescription",
+                "android.content.ClipboardManager",
+                cl,
+                "getPrimaryClipDescription"
+            ) { chain ->
+                val result = chain.proceed()
+                if (plugin.isCurrentFieldSecure && plugin.prefs.secureClipboard) null else result
+            }
         }
     }
 
@@ -672,132 +680,155 @@ object ClipboardHooker {
     private fun hookSamsungClipboard(plugin: PluginEntry, cl: ClassLoader) {
         val className = "com.samsung.android.content.clipboard.SemClipboardManager"
         val type = try {
-            XposedHelpers.findClass(className, cl)
+            Reflect.findClass(className, cl)
         } catch (t: Throwable) {
             plugin.log("no SemClipboardManager")
             return
         }
 
         if (declares(type, "getClip")) plugin.tryHook("SemClipboardManager#getClip") {
-            XposedHelpers.findAndHookMethod(type, "getClip", singleClipHook(plugin, "getClip"))
+            plugin.hookMethod("SemClipboardManager#getClip", type, "getClip", hooker = singleClipHook(plugin, "getClip"))
         }
 
         if (declares(type, "getClip", String::class.java)) {
             plugin.tryHook("SemClipboardManager#getClip(String)") {
-                XposedHelpers.findAndHookMethod(type, "getClip", String::class.java,
-                    singleClipHook(plugin, "getClip"))
+                plugin.hookMethod(
+                    "SemClipboardManager#getClip(String)",
+                    type,
+                    "getClip",
+                    String::class.java,
+                    hooker = singleClipHook(plugin, "getClip")
+                )
             }
         }
 
         if (declares(type, "getLatestClip", Int::class.javaPrimitiveType)) {
             plugin.tryHook("SemClipboardManager#getLatestClip") {
-                XposedHelpers.findAndHookMethod(type, "getLatestClip", Int::class.javaPrimitiveType,
-                    singleClipHook(plugin, "getLatestClip"))
+                plugin.hookMethod(
+                    "SemClipboardManager#getLatestClip",
+                    type,
+                    "getLatestClip",
+                    Int::class.javaPrimitiveType!!,
+                    hooker = singleClipHook(plugin, "getLatestClip")
+                )
             }
         }
 
         if (declares(type, "getClips")) plugin.tryHook("SemClipboardManager#getClips") {
-            XposedHelpers.findAndHookMethod(type, "getClips", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val clips = param.result as? List<*> ?: return
-                        param.result = clips.filterNot { shouldBlock(plugin, asClipData(it)) }
-                    } catch (t: Throwable) {
-                        plugin.log("SemClipboardManager getClips hook: ${t.message}")
-                    }
+            plugin.hookMethod("SemClipboardManager#getClips", type, "getClips") { chain ->
+                val result = chain.proceed()
+                try {
+                    val clips = result as? List<*> ?: return@hookMethod result
+                    clips.filterNot { shouldBlock(plugin, asClipData(it)) }
+                } catch (t: Throwable) {
+                    plugin.log("SemClipboardManager getClips hook: ${t.message}")
+                    result
                 }
-            })
+            }
         }
 
         if (declares(type, "hasClip")) plugin.tryHook("SemClipboardManager#hasClip") {
-            XposedHelpers.findAndHookMethod(type, "hasClip", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        if (param.result != true) return
-                        if (plugin.isCurrentFieldSecure && plugin.prefs.secureClipboard) {
-                            plugin.log("blocked SemClipboardManager.hasClip")
-                            param.result = false
-                        }
-                    } catch (t: Throwable) {
-                        plugin.log("SemClipboardManager hasClip hook: ${t.message}")
+            plugin.hookMethod("SemClipboardManager#hasClip", type, "hasClip") { chain ->
+                val result = chain.proceed()
+                try {
+                    if (result != true) return@hookMethod result
+                    if (plugin.isCurrentFieldSecure && plugin.prefs.secureClipboard) {
+                        plugin.log("blocked SemClipboardManager.hasClip")
+                        return@hookMethod false
                     }
+                } catch (t: Throwable) {
+                    plugin.log("SemClipboardManager hasClip hook: ${t.message}")
                 }
-            })
+                result
+            }
         }
     }
 
-    private fun singleClipHook(plugin: PluginEntry, name: String) = object : XC_MethodHook() {
-        override fun afterHookedMethod(param: MethodHookParam) {
-            try {
-                if (shouldBlock(plugin, asClipData(param.result))) {
-                    plugin.log("blocked SemClipboardManager.$name")
-                    param.result = null
-                }
-            } catch (t: Throwable) {
-                plugin.log("SemClipboardManager $name hook: ${t.message}")
+    private fun singleClipHook(plugin: PluginEntry, name: String) = XposedInterface.Hooker { chain ->
+        val result = chain.proceed()
+        try {
+            if (shouldBlock(plugin, asClipData(result))) {
+                plugin.log("blocked SemClipboardManager.$name")
+                return@Hooker null
             }
+        } catch (t: Throwable) {
+            plugin.log("SemClipboardManager $name hook: ${t.message}")
         }
+        result
     }
 
     // SemClipData wraps the AOSP clip, so the sensitivity rules stay the same.
     private fun asClipData(value: Any?): ClipData? = try {
-        if (value == null) null else XposedHelpers.callMethod(value, "getClipData") as? ClipData
+        if (value == null) null else Reflect.call(value, "getClipData") as? ClipData
     } catch (t: Throwable) {
         null
     }
 
-    private fun rewriteArgs(plugin: PluginEntry, param: XC_MethodHook.MethodHookParam) {
-        try {
-            if (param.args.size < 5) return
+    private fun proceedWithQueryRewrite(plugin: PluginEntry, chain: XposedInterface.Chain): Any? {
+        val args = chain.args
+        if (args.size < 5) return chain.proceed()
+        val rewritten = try {
+            @Suppress("UNCHECKED_CAST")
             val rewrite = rewriteQuery(
-                selection = param.args[2]?.toString(),
-                selectionArgs = param.args[3] as? Array<String>,
-                sortOrder = param.args[4]?.toString(),
+                selection = args[2]?.toString(),
+                selectionArgs = args[3] as? Array<String>,
+                sortOrder = args[4]?.toString(),
                 clipSize = plugin.prefs.clipboardTextSize,
                 clipTimeMillis = plugin.prefs.clipboardTextTime,
                 nowMillis = System.currentTimeMillis()
             )
-            rewrite.selectionArgs?.let { param.args[3] = it }
-            rewrite.sortOrder?.let { param.args[4] = it }
+            if (rewrite.selectionArgs != null || rewrite.sortOrder != null) {
+                args.toTypedArray().also { updated ->
+                    rewrite.selectionArgs?.let { updated[3] = it }
+                    rewrite.sortOrder?.let { updated[4] = it }
+                }
+            } else null
         } catch (t: Throwable) {
             plugin.log("query rewrite: ${t.message}")
+            null
         }
+        return if (rewritten != null) chain.proceed(rewritten) else chain.proceed()
     }
 
-    private fun rewriteHook(plugin: PluginEntry) = object : XC_MethodHook() {
-        override fun beforeHookedMethod(param: MethodHookParam) = rewriteArgs(plugin, param)
+    private fun rewriteHook(plugin: PluginEntry) = XposedInterface.Hooker { chain ->
+        proceedWithQueryRewrite(plugin, chain)
     }
 
-    private fun rewriteDeleteArgs(plugin: PluginEntry, param: XC_MethodHook.MethodHookParam) {
-        try {
-            if (param.args.size < 3) return
+    private fun proceedWithDeleteRewrite(plugin: PluginEntry, chain: XposedInterface.Chain): Any? {
+        val args = chain.args
+        if (args.size < 3) return chain.proceed()
+        val rewritten = try {
+            @Suppress("UNCHECKED_CAST")
             val updated = rewriteDelete(
-                selection = param.args[1]?.toString(),
-                selectionArgs = param.args[2] as? Array<String>,
+                selection = args[1]?.toString(),
+                selectionArgs = args[2] as? Array<String>,
                 clipTimeMillis = plugin.prefs.clipboardTextTime,
                 nowMillis = System.currentTimeMillis()
             )
-            if (updated != null) param.args[2] = updated
+            if (updated != null) args.toTypedArray().also { it[2] = updated } else null
         } catch (t: Throwable) {
             plugin.log("delete rewrite: ${t.message}")
+            null
         }
+        return if (rewritten != null) chain.proceed(rewritten) else chain.proceed()
     }
 
-    private fun blockInsert(plugin: PluginEntry, param: XC_MethodHook.MethodHookParam, values: ContentValues?) {
-        try {
-            if (!plugin.prefs.secureClipboard || values == null) return
+    private fun shouldBlockInsert(plugin: PluginEntry, values: ContentValues?): Boolean {
+        return try {
+            if (!plugin.prefs.secureClipboard || values == null) return false
             if (plugin.isCurrentFieldSecure) {
                 plugin.log("blocked insert: secure field")
-                param.result = null
-                return
+                return true
             }
             // keep types: a stringified long timestamp would match the card rule
             if (PreferencesManager.containsSensitiveClip(values.keySet().associateWith { values.get(it) })) {
                 plugin.log("blocked insert: sensitive text")
-                param.result = null
+                return true
             }
+            false
         } catch (t: Throwable) {
             plugin.log("insert hook: ${t.message}")
+            false
         }
     }
 
@@ -805,49 +836,71 @@ object ClipboardHooker {
         uri?.toString()?.lowercase()?.contains("clipboard") == true
 
     private fun hookContentResolver(plugin: PluginEntry, cl: ClassLoader) {
-        fun onQuery(param: XC_MethodHook.MethodHookParam) {
-            if (isClipUri(param.args[0] as? Uri)) rewriteArgs(plugin, param)
+        val onQuery = XposedInterface.Hooker { chain ->
+            if (isClipUri(chain.args.firstOrNull() as? Uri)) {
+                proceedWithQueryRewrite(plugin, chain)
+            } else {
+                chain.proceed()
+            }
         }
 
         plugin.tryHook("ContentResolver#query") {
-            findAndHookMethod("android.content.ContentResolver", cl, "query",
+            plugin.hookMethod(
+                "ContentResolver#query",
+                "android.content.ContentResolver",
+                cl,
+                "query",
                 Uri::class.java, Array<String>::class.java, String::class.java,
                 Array<String>::class.java, String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) = onQuery(param)
-                })
+                hooker = onQuery
+            )
         }
 
-        if (android.os.Build.VERSION.SDK_INT >= 26) plugin.tryHook("ContentResolver#query(CancellationSignal)") {
-            findAndHookMethod("android.content.ContentResolver", cl, "query",
+        plugin.tryHook("ContentResolver#query(CancellationSignal)") {
+            plugin.hookMethod(
+                "ContentResolver#query(CancellationSignal)",
+                "android.content.ContentResolver",
+                cl,
+                "query",
                 Uri::class.java, Array<String>::class.java, String::class.java,
                 Array<String>::class.java, String::class.java,
                 CancellationSignal::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) = onQuery(param)
-                })
+                hooker = onQuery
+            )
         }
 
         plugin.tryHook("ContentResolver#insert") {
-            findAndHookMethod("android.content.ContentResolver", cl, "insert",
-                Uri::class.java, ContentValues::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isClipUri(param.args[0] as? Uri)) {
-                            blockInsert(plugin, param, param.args[1] as? ContentValues)
-                        }
-                    }
-                })
+            plugin.hookMethod(
+                "ContentResolver#insert",
+                "android.content.ContentResolver",
+                cl,
+                "insert",
+                Uri::class.java, ContentValues::class.java
+            ) { chain ->
+                if (isClipUri(chain.args.firstOrNull() as? Uri) &&
+                    shouldBlockInsert(plugin, chain.args.getOrNull(1) as? ContentValues)
+                ) {
+                    null
+                } else {
+                    chain.proceed()
+                }
+            }
         }
 
         plugin.tryHook("ContentResolver#delete") {
-            findAndHookMethod("android.content.ContentResolver", cl, "delete",
-                Uri::class.java, String::class.java, Array<String>::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (isClipUri(param.args[0] as? Uri)) rewriteDeleteArgs(plugin, param)
-                    }
-                })
+            plugin.hookMethod(
+                "ContentResolver#delete",
+                "android.content.ContentResolver",
+                cl,
+                "delete",
+                Uri::class.java, String::class.java, Array<String>::class.java
+            ) { chain ->
+                if (isClipUri(chain.args.firstOrNull() as? Uri)) {
+                    proceedWithDeleteRewrite(plugin, chain)
+                } else {
+                    chain.proceed()
+                }
+            }
         }
     }
 
@@ -855,61 +908,77 @@ object ClipboardHooker {
         // fallback init path only; the guard stops a re-init on every provider
         // recreation
         plugin.tryHook("ClipboardContentProvider#onCreate") {
-            findAndHookMethod(provider, "onCreate", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val context = XposedHelpers.callMethod(param.thisObject, "getContext") as? Context ?: return
-                        if (!PluginEntry.isInitialized.compareAndSet(false, true)) return
+            plugin.hookMethod("ClipboardContentProvider#onCreate", provider, "onCreate") { chain ->
+                val result = chain.proceed()
+                try {
+                    val context = (chain.thisObject as? ContentProvider)?.context
+                    if (context != null && PluginEntry.isInitialized.compareAndSet(false, true)) {
                         plugin.logAlways("context from provider#onCreate")
                         plugin.initializeKeyFlux(context, cl)
-                    } catch (t: Throwable) {
-                        plugin.logAlways("provider#onCreate: ${t.message}")
                     }
+                } catch (t: Throwable) {
+                    plugin.logAlways("provider#onCreate: ${t.message}")
                 }
-            })
+                result
+            }
         }
 
         // both overloads: newer builds override the CancellationSignal one and
         // hooking a single one silently stops applying retention
         plugin.tryHook("ClipboardContentProvider#query") {
-            findAndHookMethod(provider, "query",
+            plugin.hookMethod(
+                "ClipboardContentProvider#query",
+                provider,
+                "query",
                 Uri::class.java, Array<String>::class.java, String::class.java,
                 Array<String>::class.java, String::class.java,
-                rewriteHook(plugin))
+                hooker = rewriteHook(plugin)
+            )
         }
 
         // the signal overload arrived with API 26, and only Gboard builds that
         // override it benefit: the framework one delegates to the five-arg call
         // above, which is hooked either way
-        if (android.os.Build.VERSION.SDK_INT >= 26 &&
-            declares(provider, "query", Uri::class.java, Array<String>::class.java, String::class.java,
+        if (declares(provider, "query", Uri::class.java, Array<String>::class.java, String::class.java,
                 Array<String>::class.java, String::class.java, CancellationSignal::class.java)) {
             plugin.tryHook("ClipboardContentProvider#query(CancellationSignal)") {
-                findAndHookMethod(provider, "query",
+                plugin.hookMethod(
+                    "ClipboardContentProvider#query(CancellationSignal)",
+                    provider,
+                    "query",
                     Uri::class.java, Array<String>::class.java, String::class.java,
                     Array<String>::class.java, String::class.java,
                     CancellationSignal::class.java,
-                    rewriteHook(plugin))
+                    hooker = rewriteHook(plugin)
+                )
             }
         }
 
         plugin.tryHook("ClipboardContentProvider#insert") {
-            findAndHookMethod(provider, "insert",
-                Uri::class.java, ContentValues::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        blockInsert(plugin, param, param.args[1] as? ContentValues)
-                })
+            plugin.hookMethod(
+                "ClipboardContentProvider#insert",
+                provider,
+                "insert",
+                Uri::class.java, ContentValues::class.java
+            ) { chain ->
+                if (shouldBlockInsert(plugin, chain.args.getOrNull(1) as? ContentValues)) {
+                    null
+                } else {
+                    chain.proceed()
+                }
+            }
         }
 
         if (declares(provider, "delete", Uri::class.java, String::class.java, Array<String>::class.java)) {
             plugin.tryHook("ClipboardContentProvider#delete") {
-                findAndHookMethod(provider, "delete",
-                    Uri::class.java, String::class.java, Array<String>::class.java,
-                    object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) =
-                            rewriteDeleteArgs(plugin, param)
-                    })
+                plugin.hookMethod(
+                    "ClipboardContentProvider#delete",
+                    provider,
+                    "delete",
+                    Uri::class.java, String::class.java, Array<String>::class.java
+                ) { chain ->
+                    proceedWithDeleteRewrite(plugin, chain)
+                }
             }
         }
     }
@@ -924,51 +993,59 @@ object ClipboardHooker {
     // current field state + no-personalized-learning bit on EditorInfo
     private fun hookInputMethodService(plugin: PluginEntry, cl: ClassLoader) {
         plugin.tryHook("InputMethodService#onStartInput") {
-            findAndHookMethod("android.inputmethodservice.InputMethodService", cl, "onStartInput",
-                android.view.inputmethod.EditorInfo::class.java, Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        try {
-                            val info = param.args[0] as? android.view.inputmethod.EditorInfo ?: return
-                            plugin.currentPackage = info.packageName
-                            if (!info.packageName.isNullOrEmpty() && info.packageName != PluginEntry.PACKAGE_NAME) {
-                                plugin.lastFocusedPackage = info.packageName
-                            }
-                            TextMacroHooker.clearUndo()
-                            val type = info.inputType
-                            val cls = type and android.text.InputType.TYPE_MASK_CLASS
-                            val variation = type and android.text.InputType.TYPE_MASK_VARIATION
+            plugin.hookMethod(
+                "InputMethodService#onStartInput",
+                "android.inputmethodservice.InputMethodService",
+                cl,
+                "onStartInput",
+                android.view.inputmethod.EditorInfo::class.java,
+                Boolean::class.javaPrimitiveType!!
+            ) { chain ->
+                try {
+                    val info = chain.args.firstOrNull() as? android.view.inputmethod.EditorInfo
+                    if (info != null) {
+                        plugin.currentPackage = info.packageName
+                        if (!info.packageName.isNullOrEmpty() && info.packageName != PluginEntry.PACKAGE_NAME) {
+                            plugin.lastFocusedPackage = info.packageName
+                        }
+                        TextMacroHooker.clearUndo()
+                        val type = info.inputType
+                        val cls = type and android.text.InputType.TYPE_MASK_CLASS
+                        val variation = type and android.text.InputType.TYPE_MASK_VARIATION
 
-                            plugin.isCurrentFieldSecure =
-                                (cls == android.text.InputType.TYPE_CLASS_TEXT && (
-                                    variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
-                                        variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
-                                        variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
-                                    )) ||
-                                    (cls == android.text.InputType.TYPE_CLASS_NUMBER &&
-                                        variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+                        plugin.isCurrentFieldSecure =
+                            (cls == android.text.InputType.TYPE_CLASS_TEXT && (
+                                variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                                    variation == android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                                    variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                                )) ||
+                                (cls == android.text.InputType.TYPE_CLASS_NUMBER &&
+                                    variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD)
 
-                            // the flag exists from API 26
-                            if (plugin.prefs.forceIncognito && android.os.Build.VERSION.SDK_INT >= 26) {
-                                info.imeOptions = info.imeOptions or
-                                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
-                            }
-                        } catch (t: Throwable) {
-                            plugin.log("onStartInput hook: ${t.message}")
+                        if (plugin.prefs.forceIncognito) {
+                            info.imeOptions = info.imeOptions or
+                                android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                         }
                     }
-                })
+                } catch (t: Throwable) {
+                    plugin.log("onStartInput hook: ${t.message}")
+                }
+                chain.proceed()
+            }
         }
 
         plugin.tryHook("InputMethodService#onFinishInput") {
-            findAndHookMethod("android.inputmethodservice.InputMethodService", cl, "onFinishInput",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        // otherwise the next field inherits "secure" or the previous app's profile
-                        plugin.isCurrentFieldSecure = false
-                        plugin.currentPackage = null
-                    }
-                })
+            plugin.hookMethod(
+                "InputMethodService#onFinishInput",
+                "android.inputmethodservice.InputMethodService",
+                cl,
+                "onFinishInput"
+            ) { chain ->
+                // otherwise the next field inherits "secure" or the previous app's profile
+                plugin.isCurrentFieldSecure = false
+                plugin.currentPackage = null
+                chain.proceed()
+            }
         }
     }
 }

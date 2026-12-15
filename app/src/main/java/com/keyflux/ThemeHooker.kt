@@ -4,9 +4,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.content.res.Resources
 import android.content.res.TypedArray
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import io.github.libxposed.api.XposedInterface
 import java.util.concurrent.ConcurrentHashMap
 
 // AMOLED mode: hand back black instead of Gboard's dark surfaces and system
@@ -141,28 +139,28 @@ object ThemeHooker {
         }
     }
 
-    private fun apply(plugin: PluginEntry, read: Read, param: XC_MethodHook.MethodHookParam) {
-        if (!plugin.prefs.enableAmoled) return
+    private fun apply(plugin: PluginEntry, read: Read, chain: XposedInterface.Chain, result: Any?): Any? {
+        if (!plugin.prefs.enableAmoled) return null
 
         val res: Resources
         val id: Int
         if (read.fromTypedArray) {
-            val array = param.thisObject as? TypedArray ?: return
-            id = array.getResourceId(param.args[0] as Int, 0)
-            if (id == 0) return
-            res = array.resources ?: return
+            val array = chain.thisObject as? TypedArray ?: return null
+            id = array.getResourceId(chain.getArg(0) as Int, 0)
+            if (id == 0) return null
+            res = array.resources ?: return null
         } else {
-            res = param.thisObject as? Resources ?: return
-            id = param.args[0] as Int
+            res = chain.thisObject as? Resources ?: return null
+            id = chain.getArg(0) as Int
         }
-        if (!isNight(res)) return
+        if (!isNight(res)) return null
 
-        if (read.stateList) {
-            val csl = param.result as? ColorStateList ?: return
-            rewriteStateList(plugin, res, id, csl)?.let { param.result = it }
+        return if (read.stateList) {
+            val csl = result as? ColorStateList ?: return null
+            rewriteStateList(plugin, res, id, csl)
         } else {
-            val original = param.result as? Int ?: return
-            decide(plugin, res, id, original)?.let { param.result = it }
+            val original = result as? Int ?: return null
+            decide(plugin, res, id, original)
         }
     }
 
@@ -171,17 +169,16 @@ object ThemeHooker {
             // a missing method here is normal on old platforms, not a failure
             if (android.os.Build.VERSION.SDK_INT < read.minSdk) continue
             plugin.tryHook(read.tag) {
-                val method = XposedHelpers.findMethodExact(read.className, classLoader, read.method, *read.params)
-                XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        // a throw here breaks resource loading, swallowing is intended
-                        try {
-                            apply(plugin, read, param)
-                        } catch (t: Throwable) {
-                            // same
-                        }
+                val method = Reflect.findMethod(read.className, classLoader, read.method, *read.params)
+                plugin.hookMethod(read.tag, method) { chain ->
+                    val result = chain.proceed()
+                    // a throw here breaks resource loading, swallowing is intended
+                    try {
+                        apply(plugin, read, chain, result) ?: result
+                    } catch (_: Throwable) {
+                        result
                     }
-                })
+                }
             }
         }
     }

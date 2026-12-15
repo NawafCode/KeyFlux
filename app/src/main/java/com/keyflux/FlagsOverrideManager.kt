@@ -1,6 +1,5 @@
 package com.keyflux
 
-import de.robv.android.xposed.XposedHelpers
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
 
@@ -21,7 +20,7 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
             if (obj is String) return obj.ifEmpty { null }
 
             val direct = try {
-                XposedHelpers.getObjectField(obj, "a")
+                Reflect.getField(obj, "a")
             } catch (t: Throwable) {
                 null
             }

@@ -15,9 +15,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Modifier
 import java.lang.reflect.Proxy
 
@@ -62,7 +60,7 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         if (plugin.preferenceHooksApplied) return
 
         val groupClass = try {
-            XposedHelpers.findClass("androidx.preference.PreferenceGroup", classLoader)
+            Reflect.findClass("androidx.preference.PreferenceGroup", classLoader)
         } catch (t: Throwable) {
             null
         }
@@ -74,12 +72,12 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
             "android.support.v7.preference.PreferenceFragmentCompat"
         )) {
             try {
-                val clazz = XposedHelpers.findClass(className, classLoader)
+                val clazz = Reflect.findClass(className, classLoader)
 
                 val methods = ArrayList<java.lang.reflect.Method>()
                 try {
                     methods.add(
-                        XposedHelpers.findMethodExact(clazz, "addPreferencesFromResource", Int::class.javaPrimitiveType)
+                        clazz.getDeclaredMethod("addPreferencesFromResource", Int::class.javaPrimitiveType)
                     )
                 } catch (t: Throwable) {
                     log("no addPreferencesFromResource in $className")
@@ -87,17 +85,17 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
                 methods.addAll(loadersOf(clazz, groupClass))
                 if (methods.isEmpty()) continue
 
-                val hook = object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
+                for (method in methods) {
+                    val id = "Settings#$className#${method.name}/${method.parameterTypes.size}"
+                    plugin.hookMethod(id, method) { chain ->
+                        val result = chain.proceed()
                         try {
-                            onScreenLoaded(param, groupClass, classLoader)
+                            onScreenLoaded(chain, groupClass, classLoader)
                         } catch (t: Throwable) {
                             log("injection failed: ${t.message}")
                         }
+                        result
                     }
-                }
-                for (method in methods) {
-                    XposedBridge.hookMethod(method, hook)
                     hookedAny = true
                 }
             } catch (t: Throwable) {
@@ -108,13 +106,14 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
     }
 
     private fun onScreenLoaded(
-        param: XC_MethodHook.MethodHookParam,
+        chain: XposedInterface.Chain,
         groupClass: Class<*>?,
         classLoader: ClassLoader
     ) {
-        val fragment = param.thisObject
-        val screen = if (param.args.size >= 2 && groupClass?.isInstance(param.args[1]) == true) {
-            param.args[1]
+        val fragment = chain.thisObject ?: return
+        val args = chain.args
+        val screen = if (args.size >= 2 && groupClass?.isInstance(args[1]) == true) {
+            args[1]
         } else {
             prefUI.getPreferenceScreen(fragment, classLoader)
         } ?: return
@@ -162,11 +161,11 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
     // --- injection ---
 
     private fun inject(screen: Any, context: Context, classLoader: ClassLoader) {
-        val prefClass = XposedHelpers.findClass("androidx.preference.Preference", classLoader)
+        val prefClass = Reflect.findClass("androidx.preference.Preference", classLoader)
         val switchClass = try {
-            XposedHelpers.findClass("androidx.preference.SwitchPreferenceCompat", classLoader)
+            Reflect.findClass("androidx.preference.SwitchPreferenceCompat", classLoader)
         } catch (e: Throwable) {
-            XposedHelpers.findClass("androidx.preference.SwitchPreference", classLoader)
+            Reflect.findClass("androidx.preference.SwitchPreference", classLoader)
         }
 
         try {
@@ -484,10 +483,10 @@ internal class SettingsInjector(private val plugin: PluginEntry) {
         }
 
         val categoryClass = try {
-            XposedHelpers.findClass("androidx.preference.PreferenceCategory", classLoader)
+            Reflect.findClass("androidx.preference.PreferenceCategory", classLoader)
         } catch (e: Throwable) {
             try {
-                XposedHelpers.findClass("android.support.v7.preference.PreferenceCategory", classLoader)
+                Reflect.findClass("android.support.v7.preference.PreferenceCategory", classLoader)
             } catch (e2: Throwable) {
                 null
             }

@@ -2,7 +2,6 @@ package com.keyflux
 
 import android.content.Context
 import android.util.AttributeSet
-import de.robv.android.xposed.XposedHelpers
 import java.lang.reflect.Method
 
 // Reflection layer over the preference library.
@@ -153,7 +152,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         verifyWith: ((Any) -> String?)? = null
     ): Boolean {
         try {
-            XposedHelpers.callMethod(pref, api, value)
+            Reflect.call(pref, api, value)
             return true
         } catch (t: Throwable) {
             // probe below
@@ -161,7 +160,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
         if (field != null) {
             try {
-                XposedHelpers.setObjectField(pref, field, value)
+                Reflect.setField(pref, field, value)
                 return true
             } catch (t: Throwable) {
                 // probe below
@@ -237,13 +236,13 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
     fun getPreferenceScreen(fragment: Any, classLoader: ClassLoader): Any? {
         try {
-            XposedHelpers.callMethod(fragment, "getPreferenceScreen")?.let { return it }
+            Reflect.call(fragment, "getPreferenceScreen")?.let { return it }
         } catch (t: Throwable) {
             // scan below
         }
 
         val group = try {
-            XposedHelpers.findClass("androidx.preference.PreferenceGroup", classLoader)
+            Reflect.findClass("androidx.preference.PreferenceGroup", classLoader)
         } catch (t: Throwable) {
             null
         }
@@ -279,7 +278,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
     fun getFragmentContext(fragment: Any): Context? {
         try {
-            (XposedHelpers.callMethod(fragment, "getContext") as? Context)?.let { return it }
+            (Reflect.call(fragment, "getContext") as? Context)?.let { return it }
         } catch (t: Throwable) {
             // scan below
         }
@@ -462,7 +461,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         }
         // Unobfuscated androidx builds expose getKey directly.
         return try {
-            (XposedHelpers.callMethod(pref, "getKey") as? String)?.takeIf { it.isNotEmpty() }
+            (Reflect.call(pref, "getKey") as? String)?.takeIf { it.isNotEmpty() }
         } catch (t: Throwable) {
             null
         }
@@ -485,7 +484,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         childList(group)?.let { return it.size }
 
         try {
-            return XposedHelpers.callMethod(group, "getPreferenceCount") as Int
+            return Reflect.call(group, "getPreferenceCount") as Int
         } catch (t: Throwable) {
             // count below
         }
@@ -502,7 +501,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         }
 
         try {
-            return XposedHelpers.callMethod(group, "getPreference", index)
+            return Reflect.call(group, "getPreference", index)
         } catch (t: Throwable) {
             // probe below
         }
@@ -537,7 +536,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
     fun findPreference(group: Any, key: String): Any? {
         try {
-            XposedHelpers.callMethod(group, "findPreference", key)?.let { return it }
+            Reflect.call(group, "findPreference", key)?.let { return it }
         } catch (t: Throwable) {
             // walk below
         }
@@ -559,7 +558,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     // removePreference, so only a child count increase is accepted
     fun addPreference(group: Any, preference: Any): Boolean {
         try {
-            val result = XposedHelpers.callMethod(group, "addPreference", preference)
+            val result = Reflect.call(group, "addPreference", preference)
             return result != false
         } catch (t: Throwable) {
             // scan below
@@ -607,7 +606,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
     fun getPreferenceKey(pref: Any): String? {
         try {
-            (XposedHelpers.callMethod(pref, "getKey") as? String)?.let { return it }
+            (Reflect.call(pref, "getKey") as? String)?.let { return it }
         } catch (t: Throwable) {
             // probe below
         }
@@ -688,14 +687,14 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         }
 
         try {
-            XposedHelpers.callMethod(pref, api, text)
+            Reflect.call(pref, api, text)
             if (textStuck(pref, text, fieldName)) return true
         } catch (t: Throwable) {
             // probe below
         }
 
         try {
-            XposedHelpers.setObjectField(pref, fallbackField, text)
+            Reflect.setField(pref, fallbackField, text)
             if (textStuck(pref, text, fieldName)) return true
         } catch (t: Throwable) {
             // probe below
@@ -727,7 +726,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
 
     fun setPreferenceChecked(pref: Any, checked: Boolean) {
         try {
-            XposedHelpers.callMethod(pref, "setChecked", checked)
+            Reflect.call(pref, "setChecked", checked)
             return
         } catch (t: Throwable) {
             // probe TwoStatePreference subclass setters only (never Preference itself)
@@ -769,7 +768,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
             }
         }
         try {
-            XposedHelpers.callMethod(pref, "setEnabled", enabled)
+            Reflect.call(pref, "setEnabled", enabled)
             return
         } catch (t: Throwable) {
             // try resolved field
@@ -789,7 +788,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
     // android:persistent from XML; write the resolved mPersistent field directly.
     fun setPreferencePersistent(pref: Any, persistent: Boolean) {
         try {
-            XposedHelpers.callMethod(pref, "setPersistent", persistent)
+            Reflect.call(pref, "setPersistent", persistent)
             return
         } catch (t: Throwable) {
             // fall through to backing field
@@ -803,7 +802,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
             }
         }
         try {
-            XposedHelpers.setBooleanField(pref, "mPersistent", persistent)
+            Reflect.setBooleanField(pref, "mPersistent", persistent)
             return
         } catch (t: Throwable) {
             log("setPreferencePersistent failed")
@@ -1196,7 +1195,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         val name = if (click) "androidx.preference.Preference\$OnPreferenceClickListener"
         else "androidx.preference.Preference\$OnPreferenceChangeListener"
         try {
-            return XposedHelpers.findClass(name, classLoader)
+            return Reflect.findClass(name, classLoader)
         } catch (t: Throwable) {
             // obfuscated
         }
@@ -1238,7 +1237,7 @@ internal class PreferenceUIHelper(private val plugin: PluginEntry) {
         avoid: List<String>
     ): Boolean {
         try {
-            XposedHelpers.callMethod(pref, api, listener)
+            Reflect.call(pref, api, listener)
             return true
         } catch (t: Throwable) {
             // scan below

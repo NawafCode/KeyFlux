@@ -1,8 +1,6 @@
 package com.keyflux
 
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
+import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
 import java.io.IOException
 import java.lang.reflect.Modifier
@@ -17,9 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
 // Airplane mode: block Java sockets, NIO channels, URL connections, and Cronet
 // requests inside the keyboard process while leaving loopback open.
 //
-// Cronet uses native sockets inside libintegrated_shared_object.so, so Java
-// socket hooks alone miss it. Rewriting Cronet request URLs to a dead loopback
-// port lets Cronet fail cleanly through the caller's own error callback.
+// Throwing hooks use ExceptionMode.PASSTHROUGH so libxposed propagates our
+// IOException instead of swallowing it under protective mode. Cronet uses
+// native sockets, so its request URLs are rewritten to a dead loopback port.
 object NetworkBlocker {
 
     const val PREF_KEY = "keyflux_airplane_mode"
@@ -68,66 +66,106 @@ object NetworkBlocker {
     private fun hostOf(address: Any?): String? = (address as? InetSocketAddress)?.hostString
 
     fun hook(plugin: PluginEntry, classLoader: ClassLoader) {
-        fun block(host: String?) {
-            if (!plugin.prefs.airplaneMode) return
-            if (!shouldBlock(host)) return
-            plugin.log("airplane: blocked $host")
-            throw IOException("KeyFlux airplane mode")
+        val passthrough = XposedInterface.ExceptionMode.PASSTHROUGH
+
+        fun checkBlockHost(address: Any?) {
+            val blocked = try {
+                val host = hostOf(address)
+                if (plugin.prefs.airplaneMode && shouldBlock(host)) host else null
+            } catch (t: Throwable) {
+                plugin.log("airplane check failed: ${t.message}")
+                null
+            }
+            if (blocked != null) {
+                plugin.log("airplane: blocked $blocked")
+                throw IOException("KeyFlux airplane mode")
+            }
         }
 
-        fun blockUrl(url: URL?) {
-            if (!plugin.prefs.airplaneMode) return
-            if (!shouldBlockUrl(url)) return
-            plugin.log("airplane: blocked ${url?.host}")
-            throw IOException("KeyFlux airplane mode")
+        fun checkBlockUrl(url: URL?) {
+            val blocked = try {
+                plugin.prefs.airplaneMode && shouldBlockUrl(url)
+            } catch (t: Throwable) {
+                plugin.log("airplane url check failed: ${t.message}")
+                false
+            }
+            if (blocked) {
+                plugin.log("airplane: blocked ${url?.host}")
+                throw IOException("KeyFlux airplane mode")
+            }
         }
 
         plugin.tryHook("AirplaneMode#URL.openConnection") {
-            XposedHelpers.findAndHookMethod("java.net.URL", classLoader, "openConnection",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        blockUrl(param.thisObject as? URL)
-                })
+            plugin.hookMethod(
+                "AirplaneMode#URL.openConnection",
+                "java.net.URL",
+                classLoader,
+                "openConnection",
+                mode = passthrough
+            ) { chain ->
+                checkBlockUrl(chain.thisObject as? URL)
+                chain.proceed()
+            }
         }
 
         plugin.tryHook("AirplaneMode#URL.openConnection(Proxy)") {
-            XposedHelpers.findAndHookMethod("java.net.URL", classLoader, "openConnection",
+            plugin.hookMethod(
+                "AirplaneMode#URL.openConnection(Proxy)",
+                "java.net.URL",
+                classLoader,
+                "openConnection",
                 Proxy::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        blockUrl(param.thisObject as? URL)
-                })
+                mode = passthrough
+            ) { chain ->
+                checkBlockUrl(chain.thisObject as? URL)
+                chain.proceed()
+            }
         }
 
         plugin.tryHook("AirplaneMode#Socket.connect") {
-            XposedHelpers.findAndHookMethod("java.net.Socket", classLoader, "connect",
+            plugin.hookMethod(
+                "AirplaneMode#Socket.connect",
+                "java.net.Socket",
+                classLoader,
+                "connect",
                 SocketAddress::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        block(hostOf(param.args.firstOrNull()))
-                })
+                mode = passthrough
+            ) { chain ->
+                checkBlockHost(chain.args.firstOrNull())
+                chain.proceed()
+            }
         }
 
         plugin.tryHook("AirplaneMode#Socket.connect(timeout)") {
-            XposedHelpers.findAndHookMethod("java.net.Socket", classLoader, "connect",
-                SocketAddress::class.java, Int::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) =
-                        block(hostOf(param.args.firstOrNull()))
-                })
+            plugin.hookMethod(
+                "AirplaneMode#Socket.connect(timeout)",
+                "java.net.Socket",
+                classLoader,
+                "connect",
+                SocketAddress::class.java,
+                Int::class.javaPrimitiveType!!,
+                mode = passthrough
+            ) { chain ->
+                checkBlockHost(chain.args.firstOrNull())
+                chain.proceed()
+            }
         }
 
         // OkHttp / gRPC NIO paths use SocketChannelImpl rather than plain Sockets.
         // Android 7+ uses sun.nio.ch.SocketChannelImpl, older builds use java.nio.
         for (implName in listOf("sun.nio.ch.SocketChannelImpl", "java.nio.SocketChannelImpl")) {
             try {
-                val impl = XposedHelpers.findClass(implName, classLoader)
+                val impl = Reflect.findClass(implName, classLoader)
                 val connect = impl.getDeclaredMethod("connect", SocketAddress::class.java)
                 if (!Modifier.isAbstract(connect.modifiers)) {
-                    XposedBridge.hookMethod(connect, object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) =
-                            block(hostOf(param.args.firstOrNull()))
-                    })
+                    plugin.hookMethod(
+                        "AirplaneMode#SocketChannelImpl.connect",
+                        connect,
+                        mode = passthrough
+                    ) { chain ->
+                        checkBlockHost(chain.args.firstOrNull())
+                        chain.proceed()
+                    }
                     break
                 }
             } catch (t: Throwable) {
@@ -149,7 +187,7 @@ object NetworkBlocker {
         )
         for ((builderName, methods) in builders) {
             val clazz = try {
-                XposedHelpers.findClass(builderName, classLoader)
+                Reflect.findClass(builderName, classLoader)
             } catch (t: Throwable) {
                 continue
             }
@@ -157,12 +195,17 @@ object NetworkBlocker {
                 if (method.name !in methods || method.parameterTypes.isNotEmpty()) continue
                 if (Modifier.isAbstract(method.modifiers)) continue
                 try {
-                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            val engine = param.result ?: return
-                            hookEngineHierarchy(plugin, engine.javaClass)
+                    plugin.hookMethod("CronetBuilder#$builderName#${method.name}", method) { chain ->
+                        val engine = chain.proceed()
+                        if (engine != null) {
+                            try {
+                                hookEngineHierarchy(plugin, engine.javaClass)
+                            } catch (t: Throwable) {
+                                plugin.log("cronet runtime hook failed: ${t.message}")
+                            }
                         }
-                    })
+                        engine
+                    }
                 } catch (t: Throwable) {
                     plugin.log("builder hook $builderName#${method.name}: ${t.message}")
                 }
@@ -191,7 +234,7 @@ object NetworkBlocker {
         var hooked = 0
         for (name in classNames) {
             val clazz = try {
-                XposedHelpers.findClass(name, classLoader)
+                Reflect.findClass(name, classLoader)
             } catch (t: Throwable) {
                 continue
             }
@@ -216,23 +259,28 @@ object NetworkBlocker {
 
     private fun hookEngineClass(plugin: PluginEntry, clazz: Class<*>): Int {
         var hooked = 0
+        val passthrough = XposedInterface.ExceptionMode.PASSTHROUGH
         for (method in clazz.declaredMethods) {
             if (Modifier.isAbstract(method.modifiers)) continue
             val params = method.parameterTypes
+            val id = "Cronet#${clazz.name}#${method.name}/${params.size}"
             when (method.name) {
                 "newUrlRequestBuilder", "newBidirectionalStreamBuilder" -> {
                     if (params.isEmpty() || params[0] != String::class.java) continue
                     try {
-                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                            override fun beforeHookedMethod(param: MethodHookParam) {
-                                if (!plugin.prefs.airplaneMode) return
-                                val url = param.args.firstOrNull() as? String ?: return
+                        plugin.hookMethod(id, method) { chain ->
+                            if (plugin.prefs.airplaneMode) {
+                                val url = chain.args.firstOrNull() as? String
                                 val host = hostOfUrl(url)
-                                if (!shouldBlock(host)) return
-                                plugin.log("airplane: blocked cronet ${host ?: "unknown"}")
-                                param.args[0] = BLOCKED_URL
+                                if (url != null && shouldBlock(host)) {
+                                    plugin.log("airplane: blocked cronet ${host ?: "unknown"}")
+                                    val rewritten = chain.args.toTypedArray()
+                                    rewritten[0] = BLOCKED_URL
+                                    return@hookMethod chain.proceed(rewritten)
+                                }
                             }
-                        })
+                            chain.proceed()
+                        }
                         hooked++
                     } catch (t: Throwable) {
                         plugin.log("cronet hook ${clazz.name}#${method.name}: ${t.message}")
@@ -241,15 +289,20 @@ object NetworkBlocker {
                 "openConnection" -> {
                     if (params.isEmpty() || params[0] != URL::class.java) continue
                     try {
-                        XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                            override fun beforeHookedMethod(param: MethodHookParam) {
-                                if (!plugin.prefs.airplaneMode) return
-                                val target = param.args.firstOrNull() as? URL
-                                if (!shouldBlockUrl(target)) return
+                        plugin.hookMethod(id, method, mode = passthrough) { chain ->
+                            val target = chain.args.firstOrNull() as? URL
+                            val blocked = try {
+                                plugin.prefs.airplaneMode && shouldBlockUrl(target)
+                            } catch (t: Throwable) {
+                                plugin.log("cronet openConnection check: ${t.message}")
+                                false
+                            }
+                            if (blocked) {
                                 plugin.log("airplane: blocked cronet openConnection ${target?.host}")
                                 throw IOException("KeyFlux airplane mode")
                             }
-                        })
+                            chain.proceed()
+                        }
                         hooked++
                     } catch (t: Throwable) {
                         plugin.log("cronet openConnection hook ${clazz.name}: ${t.message}")

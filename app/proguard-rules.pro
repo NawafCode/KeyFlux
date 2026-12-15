@@ -1,20 +1,17 @@
-# ProGuard rules for KeyFlux module
+# ProGuard rules for KeyFlux (libxposed API 102)
 -keepattributes SourceFile,LineNumberTable
 -dontwarn kotlin.jvm.internal.SourceDebugExtension
+-dontwarn io.github.libxposed.annotation.**
+-adaptresourcefilecontents META-INF/xposed/java_init.list
 
-# Xposed entry point(s): every IXposedHookLoadPackage implementor must survive.
-# Each instance is found reflectively by name via the assets/xposed_init file.
--keep public class com.keyflux.PluginEntry { *; }
--keep public class * implements de.robv.android.xposed.IXposedHookLoadPackage { *; }
-
-# Methods hooked by reflection (names must not be obfuscated).
--keepclassmembers class * {
-    public static ** Companion;
+# Single XposedModule entry class required for API 102 hot reload.
+-keep,allowoptimization public class com.keyflux.PluginEntry {
+    public <init>();
+}
+-keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
 }
 
-# Keep R8 from stripping members accessed via XposedHelpers reflection.
 -keepclassmembers class * {
-    *** getPreferenceScreen();
-    *** findPreference(java.lang.String);
-    *** addPreference(androidx.preference.Preference);
+    public static ** Companion;
 }

@@ -102,7 +102,7 @@ class UpdateInstallerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!waitingForInstallPermission) return
-        if (Build.VERSION.SDK_INT >= 26 && packageManager.canRequestPackageInstalls()) {
+        if (packageManager.canRequestPackageInstalls()) {
             waitingForInstallPermission = false
             val apk = downloadedApk
             if (apk != null && apk.exists()) {
@@ -256,7 +256,7 @@ class UpdateInstallerActivity : Activity() {
 
     private fun proceedToInstall(apkFile: File) {
         if (isFinishing || isDestroyed) return
-        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+        if (!packageManager.canRequestPackageInstalls()) {
             waitingForInstallPermission = true
             progressBar?.visibility = View.GONE
             statusView?.text = Localization.getString("update_install_permission")

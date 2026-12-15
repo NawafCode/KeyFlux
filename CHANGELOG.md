@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 ### Added
 - **Gboard 18.8.4 support**: measured `18.8.4.1022711984` (`176125094`) in `VersionCatalog` and `SectionProfile`.
 - **In-settings GitHub updates & direct installer**: shows an automatic update banner at the top of the KeyFlux section when a newer release is published on `NawafCode/KeyFlux`, opens an in-settings releases dialog with changelogs and on-demand ETag refresh, and downloads, verifies, and installs the release APK directly via Android's `PackageInstaller` without leaving to a browser.
+- **API 102 live hot reload (`autoHotReload=true`)**: implemented `onHotReloading` and `onHotReloaded` with deterministic hook IDs (`setId`) for atomic hook replacement, classloader-neutral state transfer, runtime Cronet re-hooking, clean worker shutdown, and generation-unique DexKit `.so` extraction.
+
+### Changed
+- **Full libxposed API 102 migration**: migrated the entire module from legacy Xposed API 82 (`de.robv.android.xposed`) to `io.github.libxposed:api:102.0.0` (`XposedModule`, `HookBuilder`, `Hooker`, `Chain`, `ExceptionMode.PASSTHROUGH` for Airplane Mode blocking hooks, `detach()` for non-Gboard processes, and `META-INF/xposed/` packaging with `staticScope=true` and `minSdk=26`).
 
 ### Fixed
 - **Clipboard capacity & retention**: hooked Gboard's unified clipboard list loader (`ClipboardContentProviderUtils`) and adapter trim method (`ClipboardAdapter`) via DexKit to replace hardcoded 5-unpinned / 100-total caps and `clipboard_unpinned_item_threshold_time` cutoffs with `keyflux_clip_size` and `keyflux_clip_days`; hooked `getUnpinnedItemTimeLimitInMilliSeconds` and expiration `delete` queries so unpinned items are not purged after one hour.

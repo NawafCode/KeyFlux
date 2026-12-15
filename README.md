@@ -1,6 +1,6 @@
 # KeyFlux
 
-KeyFlux is an LSPosed/Xposed module for customizing Google Keyboard (Gboard).
+KeyFlux is a modern libxposed (API 102) module for customizing Google Keyboard (Gboard), with automatic hot-reload support.
 
 It exposes selected hidden or experimental Gboard feature flags, expands clipboard history and retention, adds privacy and typing tools, and injects its settings into the keyboard's own settings screen.
 
@@ -47,10 +47,10 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 
 | Component | Notes |
 |---|---|
-| Target app | Google Gboard (`com.google.android.inputmethod.latin`) |
-| Hook frameworks | [Vector](https://github.com/NawafCode/Vector) recommended; LSPosed-compatible frameworks may work with varying behavior |
+| Target app | Google Gboard (`com.google.android.inputmethod.latin`, static scope) |
+| Hook frameworks | libxposed API 102 required ([Vector](https://github.com/JingMatrix/Vector) 2.2+ or any API 102 framework; supports `autoHotReload`) |
 | Architecture | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
-| Android versions | 5.1 (API 22) and newer; LSPosed itself needs 8.1+ |
+| Android versions | 8.0 (API 26) and newer |
 | Gboard versions | Measured on `18.8.3.1022711984` and `18.8.4.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
 * Some Gboard flags are controlled remotely by Google and may not activate even when forced locally.
@@ -58,13 +58,12 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 
 ## Installation
 
-1. Install an LSPosed-compatible hook framework on a rooted device.
+1. Install a libxposed API 102 framework (such as Vector 2.2+) on a rooted device.
 2. Download the latest KeyFlux APK from the Releases page.
 3. Install the APK.
-4. Enable KeyFlux in your hook framework manager.
-5. Select **Gboard** in the module scope.
-6. Force stop Gboard.
-7. Open Gboard settings and configure the **KeyFlux** section.
+4. Enable KeyFlux in your framework manager (Gboard scope is declared statically).
+5. Force stop Gboard once for initial load (future KeyFlux updates hot-reload automatically without restarting Gboard).
+6. Open Gboard settings and configure the **KeyFlux** section.
 
 ## Build Instructions
 

@@ -1,7 +1,5 @@
 package com.keyflux
 
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
 
@@ -51,15 +49,16 @@ object TelemetryHooker {
             } ?: continue
             if (method.returnType != Void.TYPE) continue
 
-            plugin.tryHook("TelemetryHooker#${method.declaringClass.name}#${method.name}") {
-                XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (plugin.prefs.blockTelemetry) {
-                            plugin.log("telemetry dropped")
-                            param.result = null
-                        }
+            val tag = "TelemetryHooker#${method.declaringClass.name}#${method.name}"
+            plugin.tryHook(tag) {
+                plugin.hookMethod(tag, method) { chain ->
+                    if (plugin.prefs.blockTelemetry) {
+                        plugin.log("telemetry dropped")
+                        null
+                    } else {
+                        chain.proceed()
                     }
-                })
+                }
                 hooked++
                 plugin.log("telemetry hooked: ${method.declaringClass.name}#${method.name}")
             }

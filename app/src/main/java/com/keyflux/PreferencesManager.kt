@@ -2,7 +2,6 @@ package com.keyflux
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
 import android.util.Base64
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -109,20 +108,16 @@ internal class PreferencesManager(private val plugin: PluginEntry) {
     private val migrated = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     internal fun getSafeSharedPreferences(context: Context, name: String): SharedPreferences {
-        // device protected storage keeps the file readable before unlock; it
-        // only exists from API 24
-        if (Build.VERSION.SDK_INT >= 24) {
-            val storage = context.createDeviceProtectedStorageContext()
-            if (migrated.add(name)) {
-                try {
-                    storage.moveSharedPreferencesFrom(context, name)
-                } catch (e: Exception) {
-                    plugin.log("migration failed: ${e.message}")
-                }
+        // device protected storage keeps the file readable before unlock
+        val storage = context.createDeviceProtectedStorageContext()
+        if (migrated.add(name)) {
+            try {
+                storage.moveSharedPreferencesFrom(context, name)
+            } catch (e: Exception) {
+                plugin.log("migration failed: ${e.message}")
             }
-            return storage.getSharedPreferences(name, Context.MODE_PRIVATE)
         }
-        return context.getSharedPreferences(name, Context.MODE_PRIVATE)
+        return storage.getSharedPreferences(name, Context.MODE_PRIVATE)
     }
 
     internal fun loadPreferences(context: Context) {

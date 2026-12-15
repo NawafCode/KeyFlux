@@ -1,33 +1,36 @@
 package com.keyflux
 
-import android.app.AndroidAppHelper
+import android.app.Application
 import android.content.Context
-import de.robv.android.xposed.IXposedHookLoadPackage
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedBridge
-import de.robv.android.xposed.XposedHelpers
-import de.robv.android.xposed.XposedHelpers.ClassNotFoundError
-import de.robv.android.xposed.callbacks.XC_LoadPackage
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import android.util.Log
+import io.github.libxposed.api.XposedInterface
+import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface
 import org.luckypray.dexkit.DexKitBridge
 import org.luckypray.dexkit.wrap.DexMethod
+import java.io.File
+import java.lang.reflect.Executable
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipFile
 
-// Entry point: grab a Gboard context and start everything else.
+// Entry point (libxposed API 102): grab a Gboard context and start everything
+// else, with full support for API 102 hot reload and atomic hook replacement.
 //
-// The order matters. Nothing is hooked before a context exists, because the
-// preferences are read from it. Every hooker failure is recorded in failedHooks
-// and disables just its own feature instead of taking the process down.
-class PluginEntry : IXposedHookLoadPackage {
+// Nothing is initialized in the constructor: libxposed attaches the framework
+// before onModuleLoaded / onHotReloaded. Every hooker failure is recorded in
+// failedHooks and disables just its own feature instead of taking Gboard down.
+class PluginEntry : XposedModule() {
 
     companion object {
         const val TAG = "xposed-KeyFlux-hook-"
+        private const val LOG_TAG = "KeyFlux"
         const val PACKAGE_NAME = "com.google.android.inputmethod.latin"
 
         val isInitialized = AtomicBoolean(false)
@@ -65,76 +68,49 @@ class PluginEntry : IXposedHookLoadPackage {
             if (alreadyInjected) return false
             return hasMainSettingsMarker
         }
+
+        // Classloader-neutral hot-reload state map: only JDK/Android framework
+        // objects may cross generations so the old module classloader can be GC'd.
+        internal fun packReloadState(
+            appContext: Context?,
+            classLoader: ClassLoader?,
+            versionCode: Long,
+            isCurrentFieldSecure: Boolean,
+            currentPackage: String?,
+            lastFocusedPackage: String?
+        ): HashMap<String, Any?> = HashMap<String, Any?>(8).apply {
+            put("appContext", appContext)
+            put("classLoader", classLoader)
+            put("versionCode", versionCode)
+            put("isCurrentFieldSecure", isCurrentFieldSecure)
+            put("currentPackage", currentPackage)
+            put("lastFocusedPackage", lastFocusedPackage)
+        }
     }
 
-    init {
-        loadDexkit(null)
-    }
+    @Volatile
+    private var frameworkReady = false
 
     @Volatile
     private var dexkitReady = false
 
-    // System.loadLibrary only sees extracted libs; some loaders hand the module
-    // back from inside the apk, so fall back to pulling the .so out of the zip.
-    // Everything here is local on purpose: init runs before the companion
-    // fields exist.
-    @android.annotation.SuppressLint("UnsafeDynamicallyLoadedCode")
-    private fun loadDexkit(context: Context?): Boolean {
-        if (dexkitReady) return true
-        try {
-            System.loadLibrary("dexkit")
-            dexkitReady = true
-            return true
-        } catch (t: Throwable) {
-            // try the apk entry below
-        }
+    @Volatile
+    private var shuttingDown = false
 
-        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull {
-            it.startsWith("arm") || it.startsWith("x86")
-        } ?: return false
-        if (context == null) return false
+    @Volatile
+    private var targetClassLoader: ClassLoader? = null
 
-        val entry = "lib/$abi/libdexkit.so"
-        val stream = openModuleEntry(entry) ?: run {
-            logAlways("no $entry in the module apk")
-            return false
-        }
-        return try {
-            val out = java.io.File(context.codeCacheDir, "libdexkit-$abi.so")
-            stream.use { input -> out.outputStream().use { output -> input.copyTo(output) } }
-            System.load(out.absolutePath)
-            dexkitReady = true
-            true
-        } catch (t: Throwable) {
-            logAlways("dexkit load failed: ${t.message}")
-            false
-        }
+    private val dexkitActive = AtomicInteger(0)
+
+    // Owned daemon pool explicitly shut down during onHotReloading so no module
+    // threads survive into a retired generation.
+    private val workers: ExecutorService = Executors.newCachedThreadPool { task ->
+        Thread(task, "KeyFlux-worker").apply { isDaemon = true }
     }
 
-    // The module is handed to the target by a zip-path class loader, so the
-    // class loader already knows where its apk is: .../base.apk!/lib/arm64-v8a.
-    // Reading the entry from that apk avoids guessing the install path.
-    private fun openModuleEntry(entry: String): java.io.InputStream? {
-        val nativeDirs = try {
-            val pathList = XposedHelpers.getObjectField(javaClass.classLoader, "pathList")
-            XposedHelpers.getObjectField(pathList, "nativeLibraryDirectories") as? List<*>
-        } catch (t: Throwable) {
-            null
-        }
-
-        val apk = nativeDirs?.firstOrNull { it is java.io.File && it.path.contains("!/lib/") }
-            ?.let { it as java.io.File }?.path?.substringBefore("!/lib/")
-
-        if (apk != null) {
-            try {
-                val zip = java.util.zip.ZipFile(apk)
-                zip.getInputStream(zip.getEntry(entry))?.let { return it }
-            } catch (t: Throwable) {
-                log("zip read failed: ${t.message}")
-            }
-        }
-        return javaClass.classLoader?.getResourceAsStream(entry)
-    }
+    // (executable, hookId) installed by this generation; used during
+    // onHotReloaded to unhook any obsolete handle that was not atomically replaced.
+    private val installedHookKeys = ConcurrentHashMap.newKeySet<Pair<Executable, String?>>()
 
     internal val prefs = PreferencesManager(this)
     internal val flagsOverride = FlagsOverrideManager(this)
@@ -177,18 +153,101 @@ class PluginEntry : IXposedHookLoadPackage {
     @Volatile
     internal var unavailableFlags: Set<String> = emptySet()
 
-    internal fun log(str: String) {
-        if (prefs.logSwitch) XposedBridge.log("$TAG$str")
-    }
-
-    internal fun logAlways(str: String) {
-        XposedBridge.log("$TAG$str")
-    }
-
     // Build the module is running under. -1 until a context arrived, which is
     // also when the version profile becomes meaningful.
     @Volatile
     internal var versionCode: Long = -1L
+
+    internal fun log(str: String) {
+        if (prefs.logSwitch && frameworkReady) {
+            log(Log.DEBUG, LOG_TAG, "$TAG$str")
+        }
+    }
+
+    internal fun logAlways(str: String) {
+        if (frameworkReady) {
+            log(Log.INFO, LOG_TAG, "$TAG$str")
+        }
+    }
+
+    // --- DexKit native loader ---
+
+    // System.loadLibrary fails when the framework keeps libs inside the APK or
+    // after a hot reload when an earlier ClassLoader already opened the same
+    // path; fall back to extracting a generation-unique copy into codeCacheDir.
+    @android.annotation.SuppressLint("UnsafeDynamicallyLoadedCode")
+    private fun loadDexkit(context: Context): Boolean {
+        if (dexkitReady) return true
+        try {
+            System.loadLibrary("dexkit")
+            dexkitReady = true
+            return true
+        } catch (_: Throwable) {
+            // fall through to apk extraction
+        }
+
+        val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull {
+            it.startsWith("arm") || it.startsWith("x86")
+        } ?: return false
+
+        val entry = "lib/$abi/libdexkit.so"
+        val out = File(context.codeCacheDir, "libdexkit-$abi-${BuildConfig.VERSION_CODE}-${System.nanoTime()}.so")
+        val extracted = extractModuleEntry(entry, out)
+        if (!extracted) {
+            logAlways("no $entry in the module apk")
+            return false
+        }
+        return try {
+            System.load(out.absolutePath)
+            dexkitReady = true
+            pruneOldDexkitLibs(context.codeCacheDir, abi, out.name)
+            true
+        } catch (t: Throwable) {
+            out.delete()
+            logAlways("dexkit load failed: ${t.message}")
+            false
+        }
+    }
+
+    private fun extractModuleEntry(entry: String, dest: File): Boolean {
+        val apk = try {
+            if (frameworkReady) moduleApplicationInfo.sourceDir else null
+        } catch (_: Throwable) {
+            null
+        }
+        if (!apk.isNullOrEmpty()) {
+            try {
+                ZipFile(apk).use { zip ->
+                    val ze = zip.getEntry(entry)
+                    if (ze != null) {
+                        zip.getInputStream(ze).use { input ->
+                            dest.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        return true
+                    }
+                }
+            } catch (t: Throwable) {
+                log("zip read failed: ${t.message}")
+            }
+        }
+        val stream = javaClass.classLoader?.getResourceAsStream(entry) ?: return false
+        return try {
+            stream.use { input -> dest.outputStream().use { output -> input.copyTo(output) } }
+            true
+        } catch (t: Throwable) {
+            log("resource extract failed: ${t.message}")
+            false
+        }
+    }
+
+    private fun pruneOldDexkitLibs(dir: File, abi: String, keepName: String) {
+        val prefix = "libdexkit-$abi-"
+        dir.listFiles()?.forEach { file ->
+            if (file.name.startsWith(prefix) && file.name != keepName) {
+                runCatching { file.delete() }
+            }
+        }
+    }
 
     // --- initialization ---
 
@@ -210,8 +269,8 @@ class PluginEntry : IXposedHookLoadPackage {
             // Quietly refresh GitHub releases in the background (ETag-cached,
             // 15-min interval, skipped in Airplane Mode) so any new release on
             // NawafCode/KeyFlux shows the top banner on the first settings open.
-            if (!prefs.airplaneMode) {
-                CoroutineScope(Dispatchers.IO).launch {
+            if (!prefs.airplaneMode && !shuttingDown) {
+                submitBackground {
                     UpdateChecker.syncWithCache(sp, minIntervalMs = 15L * 60 * 1000).onFailure { e ->
                         log("background update check: ${e.message}")
                     }
@@ -305,18 +364,21 @@ class PluginEntry : IXposedHookLoadPackage {
             val needTelemetry = !hasTelemetryCache
             val needCronet = !hasCronetCache
             if (!needReadConfig && !needFlags && !needClip && !needClipRetention && !needClipTrim && !needTelemetry && !needCronet) return
+            if (shuttingDown) return
 
             val dexReady = loadDexkit(context)
 
             // Single DexKit pass for every uncached discovery so startup opens
             // at most one native bridge per build update.
-            CoroutineScope(Dispatchers.Default).launch {
+            submitBackground {
+                if (shuttingDown) return@submitBackground
                 if (!dexReady) {
                     failedHooks.add("DexKitBridge")
                     if (needClip) ClipboardHooker.finishRetention(this@PluginEntry, classLoader, null)
                     if (needTelemetry) failedHooks.add("TelemetryHooker")
-                    return@launch
+                    return@submitBackground
                 }
+                dexkitActive.incrementAndGet()
                 var bridge: DexKitBridge? = null
                 try {
                     bridge = try {
@@ -327,7 +389,7 @@ class PluginEntry : IXposedHookLoadPackage {
                         if (needClip) ClipboardHooker.finishRetention(this@PluginEntry, classLoader, null)
                         if (needTelemetry) failedHooks.add("TelemetryHooker")
                         null
-                    } ?: return@launch
+                    } ?: return@submitBackground
 
                     val editor = sp.edit()
 
@@ -392,6 +454,7 @@ class PluginEntry : IXposedHookLoadPackage {
                     } catch (t: Throwable) {
                         log("bridge close failed: ${t.message}")
                     }
+                    dexkitActive.decrementAndGet()
                 }
             }
         } catch (t: Throwable) {
@@ -400,46 +463,146 @@ class PluginEntry : IXposedHookLoadPackage {
         }
     }
 
-    // --- entry ---
-
-    override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != lpparam.processName) return
-        if (lpparam.packageName != PACKAGE_NAME) return
-
-        val classLoader = lpparam.classLoader
+    private fun submitBackground(task: () -> Unit) {
+        if (shuttingDown) return
         try {
-            TextMacroHooker.initGboard(this, classLoader)
+            workers.execute(task)
+        } catch (_: Throwable) {
+            // pool already shutting down during hot reload
+        }
+    }
 
-            logAlways("loaded ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) into ${lpparam.packageName} on " +
+    // --- libxposed API 102 lifecycle ---
+
+    override fun onModuleLoaded(param: XposedModuleInterface.ModuleLoadedParam) {
+        frameworkReady = true
+        if (param.isSystemServer || param.processName != PACKAGE_NAME) {
+            detach()
+            return
+        }
+        logAlways(
+            "loaded ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on " +
+                "$frameworkName $frameworkVersion (API $apiVersion), " +
                 "${CompatibilityManager.manufacturer} ${android.os.Build.MODEL}, " +
-                "Android ${CompatibilityManager.androidVersion}")
-            if (CompatibilityManager.hasAggressiveOem) logAlways("OEM: ${CompatibilityManager.manufacturer}")
+                "Android ${CompatibilityManager.androidVersion}"
+        )
+        if (CompatibilityManager.hasAggressiveOem) logAlways("OEM: ${CompatibilityManager.manufacturer}")
+    }
 
+    override fun onPackageReady(param: XposedModuleInterface.PackageReadyParam) {
+        frameworkReady = true
+        if (!param.isFirstPackage || param.packageName != PACKAGE_NAME) return
+
+        val classLoader = param.classLoader
+        targetClassLoader = classLoader
+        try {
+            installCoreHooks(classLoader)
             hookContext(classLoader)
+        } catch (t: Throwable) {
+            logAlways("onPackageReady failed: ${t.stackTraceToString()}")
+        }
+    }
 
-            val pool = Executors.newFixedThreadPool(3)
-            val tasks = listOf<Pair<String, () -> Unit>>(
-                "ClipboardHooker" to { ClipboardHooker.hook(this, classLoader) },
-                "PreferenceHooker" to { settingsInjector.hookPreferenceFragments(classLoader) },
-                "ThemeHooker" to { ThemeHooker.hook(this, classLoader) },
-                "NetworkBlocker" to { NetworkBlocker.hook(this, classLoader) }
+    override fun onHotReloading(param: XposedModuleInterface.HotReloadingParam): Boolean {
+        // Defer reload if a native DexKit pass is mid-flight so native code
+        // never runs after this generation retires.
+        if (dexkitActive.get() > 0) {
+            logAlways("hot reload deferred: DexKit pass active")
+            return false
+        }
+        shuttingDown = true
+        workers.shutdownNow()
+        runCatching { workers.awaitTermination(500, TimeUnit.MILLISECONDS) }
+
+        param.setSavedInstanceState(
+            packReloadState(
+                appContext = appContext,
+                classLoader = targetClassLoader,
+                versionCode = versionCode,
+                isCurrentFieldSecure = isCurrentFieldSecure,
+                currentPackage = currentPackage,
+                lastFocusedPackage = lastFocusedPackage
             )
-            for ((name, task) in tasks) {
-                pool.execute {
-                    try {
-                        task()
-                        logAlways("$name ok")
-                    } catch (t: Throwable) {
-                        logAlways("$name failed: ${t.message}")
-                        failedHooks.add(name)
-                    }
+        )
+        injectedScreens.clear()
+        TextMacroHooker.clearCachedProxy()
+        logAlways("hot reloading ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+        return true
+    }
+
+    override fun onHotReloaded(param: XposedModuleInterface.HotReloadedParam) {
+        frameworkReady = true
+        if (param.isSystemServer || param.processName != PACKAGE_NAME) {
+            param.oldHookHandles.forEach { runCatching { it.unhook() } }
+            detach()
+            return
+        }
+
+        val state = param.savedInstanceState as? Map<*, *>
+        val restoredContext = (state?.get("appContext") as? Context) ?: Reflect.currentApplication()
+        val restoredLoader = (state?.get("classLoader") as? ClassLoader) ?: restoredContext?.classLoader
+        isCurrentFieldSecure = state?.get("isCurrentFieldSecure") as? Boolean ?: false
+        currentPackage = state?.get("currentPackage") as? String
+        lastFocusedPackage = state?.get("lastFocusedPackage") as? String
+        versionCode = state?.get("versionCode") as? Long ?: -1L
+
+        logAlways(
+            "hot reloaded ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) on " +
+                "$frameworkName $frameworkVersion (API $apiVersion), oldHooks=${param.oldHookHandles.size}"
+        )
+
+        if (restoredLoader == null) {
+            param.oldHookHandles.forEach { runCatching { it.unhook() } }
+            return
+        }
+        targetClassLoader = restoredLoader
+
+        try {
+            installCoreHooks(restoredLoader)
+            hookContext(restoredLoader)
+
+            // Atomically replace runtime Cronet/HttpEngine hooks whose builders
+            // already executed before this hot reload.
+            for (old in param.oldHookHandles) {
+                if (old.id?.startsWith("Cronet#") == true) {
+                    NetworkBlocker.hookEngineHierarchy(this, old.executable.declaringClass)
                 }
             }
-            // not awaited: hookers are independent and settings are injected much
-            // later, when the user opens the screen
-            pool.shutdown()
+
+            if (restoredContext != null && isInitialized.compareAndSet(false, true)) {
+                initializeKeyFlux(restoredContext, restoredLoader)
+            }
         } catch (t: Throwable) {
-            logAlways("handleLoadPackage failed: ${t.stackTraceToString()}")
+            logAlways("onHotReloaded failed: ${t.stackTraceToString()}")
+        } finally {
+            var removed = 0
+            for (old in param.oldHookHandles) {
+                if ((old.executable to old.id) !in installedHookKeys) {
+                    runCatching { old.unhook() }
+                    removed++
+                }
+            }
+            logAlways("hot reload complete: active=${installedHookKeys.size} unhooked=$removed")
+        }
+    }
+
+    private fun installCoreHooks(classLoader: ClassLoader) {
+        TextMacroHooker.initGboard(this, classLoader)
+
+        val steps = listOf<Pair<String, () -> Unit>>(
+            "ClipboardHooker" to { ClipboardHooker.hook(this, classLoader) },
+            "PreferenceHooker" to { settingsInjector.hookPreferenceFragments(classLoader) },
+            "ThemeHooker" to { ThemeHooker.hook(this, classLoader) },
+            "NetworkBlocker" to { NetworkBlocker.hook(this, classLoader) }
+        )
+        for ((name, step) in steps) {
+            try {
+                step()
+                logAlways("$name ok")
+            } catch (t: Throwable) {
+                logAlways("$name failed: ${t.message}")
+                failedHooks.add(name)
+            }
         }
     }
 
@@ -448,25 +611,21 @@ class PluginEntry : IXposedHookLoadPackage {
     private fun hookContext(classLoader: ClassLoader) {
         fun install(className: String, methodName: String, label: String) {
             try {
-                XposedHelpers.findAndHookMethod(className, classLoader, methodName, Context::class.java,
-                    object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            try {
-                                val context = try {
-                                    AndroidAppHelper.currentApplication()
-                                } catch (t: Throwable) {
-                                    null
-                                } ?: param.args[0] as? Context ?: return
-
-                                if (!isInitialized.compareAndSet(false, true)) return
-
-                                logAlways("context from $label")
-                                initializeKeyFlux(context, classLoader)
-                            } catch (t: Throwable) {
-                                logAlways("$label hook: ${t.message}")
-                            }
+                hookMethod(label, className, classLoader, methodName, Context::class.java) { chain ->
+                    val result = chain.proceed()
+                    try {
+                        val context = (chain.thisObject as? Application)
+                            ?: Reflect.currentApplication()
+                            ?: chain.getArg(0) as? Context
+                        if (context != null && isInitialized.compareAndSet(false, true)) {
+                            logAlways("context from $label")
+                            initializeKeyFlux(context, classLoader)
                         }
-                    })
+                    } catch (t: Throwable) {
+                        logAlways("$label hook: ${t.message}")
+                    }
+                    result
+                }
             } catch (t: Throwable) {
                 logAlways("$label hook failed: ${t.message}")
             }
@@ -476,15 +635,53 @@ class PluginEntry : IXposedHookLoadPackage {
         install("android.app.Application", "attach", "Application#attach")
     }
 
-    // --- helpers ---
+    // --- hook helpers ---
+
+    internal fun hookMethod(
+        id: String,
+        executable: Executable,
+        mode: XposedInterface.ExceptionMode = XposedInterface.ExceptionMode.DEFAULT,
+        hooker: XposedInterface.Hooker
+    ): XposedInterface.HookHandle {
+        val handle = hook(executable)
+            .setId(id)
+            .setExceptionMode(mode)
+            .intercept(hooker)
+        installedHookKeys.add(executable to id)
+        return handle
+    }
+
+    internal fun hookMethod(
+        id: String,
+        clazz: Class<*>,
+        methodName: String,
+        vararg paramTypes: Class<*>,
+        mode: XposedInterface.ExceptionMode = XposedInterface.ExceptionMode.DEFAULT,
+        hooker: XposedInterface.Hooker
+    ): XposedInterface.HookHandle =
+        hookMethod(id, Reflect.findMethod(clazz, methodName, *paramTypes), mode, hooker)
+
+    internal fun hookMethod(
+        id: String,
+        className: String,
+        classLoader: ClassLoader,
+        methodName: String,
+        vararg paramTypes: Class<*>,
+        mode: XposedInterface.ExceptionMode = XposedInterface.ExceptionMode.DEFAULT,
+        hooker: XposedInterface.Hooker
+    ): XposedInterface.HookHandle =
+        hookMethod(id, Reflect.findMethod(className, classLoader, methodName, *paramTypes), mode, hooker)
 
     internal fun tryHook(tag: String, block: () -> Unit) {
         try {
             block()
+        } catch (e: NoSuchMethodException) {
+            logAlways("missing method: $tag")
+            failedHooks.add(tag)
         } catch (e: NoSuchMethodError) {
             logAlways("missing method: $tag")
             failedHooks.add(tag)
-        } catch (e: ClassNotFoundError) {
+        } catch (e: ClassNotFoundException) {
             logAlways("missing class: $tag")
             failedHooks.add(tag)
         } catch (t: Throwable) {

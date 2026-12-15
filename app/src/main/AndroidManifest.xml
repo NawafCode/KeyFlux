@@ -7,11 +7,12 @@
 
     <application
         android:label="@string/app_name"
+        android:description="@string/module_description"
         android:allowBackup="false"
         android:supportsRtl="true"
         tools:ignore="MissingApplicationIcon,DataExtractionRules">
-        <!-- No launcher icon: this is an Xposed/LSPosed module configured from
-             the keyboard's own settings, not a standalone app. -->
+        <!-- No launcher icon: libxposed API 102 module configured from
+             Gboard's own settings; metadata lives under META-INF/xposed/. -->
 
         <activity
             android:name=".UpdateInstallerActivity"
@@ -19,22 +20,6 @@
             android:excludeFromRecents="true"
             android:finishOnTaskLaunch="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <meta-data
-            android:name="xposedmodule"
-            android:value="true" />
-        <meta-data
-            android:name="xposeddescription"
-            android:value="KeyFlux - Gboard customizer: flags, clipboard, privacy, AMOLED, macros, undo/redo, and per-app profiles" />
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope" />
-        <meta-data
-            android:name="xposedminversion"
-            android:value="82" />
-        <meta-data
-            android:name="xposedsharedprefs"
-            android:value="true" />
 
     </application>
 

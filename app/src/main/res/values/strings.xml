@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">KeyFlux</string>
+    <string name="module_description">Gboard customizer: flags, clipboard, privacy, AMOLED, macros, undo/redo, and per-app profiles</string>
 </resources>

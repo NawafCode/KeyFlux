@@ -4,8 +4,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
-import de.robv.android.xposed.XC_MethodHook
-import de.robv.android.xposed.XposedHelpers
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Method
@@ -35,43 +33,45 @@ object TextMacroHooker {
         cached?.handler?.clearUndo()
     }
 
+    internal fun clearCachedProxy() {
+        cached = null
+    }
+
     fun initGboard(plugin: PluginEntry, classLoader: ClassLoader) {
         try {
-            XposedHelpers.findAndHookMethod(
+            plugin.hookMethod(
+                "InputConnection",
                 "android.inputmethodservice.InputMethodService",
                 classLoader,
-                "getCurrentInputConnection",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        try {
-                            val real = param.result as? InputConnection ?: return
+                "getCurrentInputConnection"
+            ) { chain ->
+                val result = chain.proceed()
+                val real = result as? InputConnection ?: return@hookMethod result
+                try {
+                    // never wrap a wrapper
+                    if (Proxy.isProxyClass(real.javaClass) &&
+                        Proxy.getInvocationHandler(real) is Handler
+                    ) return@hookMethod real
 
-                            // never wrap a wrapper
-                            if (Proxy.isProxyClass(real.javaClass) &&
-                                Proxy.getInvocationHandler(real) is Handler
-                            ) return
-
-                            val current = cached
-                            if (current != null && current.original === real) {
-                                param.result = current.proxy
-                                return
-                            }
-
-                            val handler = Handler(plugin, real)
-                            val proxy = Proxy.newProxyInstance(
-                                classLoader,
-                                arrayOf(InputConnection::class.java),
-                                handler
-                            ) as InputConnection
-                            // two threads can build one at once, both are usable
-                            cached = Wrapped(real, proxy, handler)
-                            param.result = proxy
-                        } catch (t: Throwable) {
-                            plugin.log("InputConnection wrap failed: ${t.message}")
-                        }
+                    val current = cached
+                    if (current != null && current.original === real) {
+                        return@hookMethod current.proxy
                     }
+
+                    val handler = Handler(plugin, real)
+                    val proxy = Proxy.newProxyInstance(
+                        classLoader,
+                        arrayOf(InputConnection::class.java),
+                        handler
+                    ) as InputConnection
+                    // two threads can build one at once, both are usable
+                    cached = Wrapped(real, proxy, handler)
+                    proxy
+                } catch (t: Throwable) {
+                    plugin.log("InputConnection wrap failed: ${t.message}")
+                    result
                 }
-            )
+            }
             plugin.log("InputConnection wrapped")
         } catch (t: Throwable) {
             plugin.logAlways("InputConnection hook failed: ${t.message}")
