@@ -53,7 +53,7 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 |---|---|
 | Target app | Google Gboard (`com.google.android.inputmethod.latin`, static scope) |
 | Hook frameworks | libxposed API 102 required ([Vector](https://github.com/JingMatrix/Vector) 2.2+ or any API 102 framework with `XposedService` remote preferences & `autoHotReload`) |
-| Architecture | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` |
+| Architecture | `arm64-v8a`, `armeabi-v7a` |
 | Android versions | 8.0 (API 26) and newer |
 | Gboard versions | Measured on `18.8.3.1022711984` and `18.8.4.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
