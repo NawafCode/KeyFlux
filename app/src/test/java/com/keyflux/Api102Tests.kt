@@ -1,5 +1,8 @@
 package com.keyflux
 
+import com.keyflux.util.HookRegistry
+import com.keyflux.util.Reflect
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
+import java.lang.reflect.Executable
 import java.util.Properties
 
 // Verifies the libxposed API 102 metadata, entry class contract, hot-reload
@@ -122,5 +126,79 @@ class Api102Tests {
         } catch (_: NoSuchMethodException) {
             // expected
         }
+    }
+
+    @Test
+    fun `pickAbi matches the running process bitness`() {
+        val abis64 = arrayOf("arm64-v8a", "x86_64")
+        val abis32 = arrayOf("armeabi-v7a", "x86")
+        assertEquals("arm64-v8a", PluginEntry.pickAbi(is64Bit = true, abis64 = abis64, abis32 = abis32))
+        assertEquals("armeabi-v7a", PluginEntry.pickAbi(is64Bit = false, abis64 = abis64, abis32 = abis32))
+        assertNull(PluginEntry.pickAbi(is64Bit = false, abis64 = abis64, abis32 = emptyArray()))
+    }
+
+    private class FakeHookHandle(
+        private val exec: Executable,
+        private val hookId: String?,
+        val onReplace: () -> FakeHookHandle,
+        val onUnhook: () -> Unit = {}
+    ) : XposedInterface.HookHandle {
+        var unhooked = false
+        override fun getExecutable(): Executable = exec
+        override fun getId(): String? = hookId
+        override fun unhook() {
+            unhooked = true
+            onUnhook()
+        }
+        override fun replaceHook(hooker: XposedInterface.Hooker): XposedInterface.HookHandle = onReplace()
+    }
+
+    @Test
+    fun `HookRegistry enforces same-generation idempotency and hot-reload replaceHook`() {
+        val method = Child::class.java.superclass.getDeclaredMethod("parentMethod", Int::class.javaPrimitiveType)
+        var installs = 0
+        var replaces = 0
+
+        lateinit var makeHandle: (Executable, String?) -> FakeHookHandle
+        makeHandle = { exec, id ->
+            FakeHookHandle(exec, id, onReplace = {
+                replaces++
+                makeHandle(exec, id)
+            })
+        }
+
+        val registry = HookRegistry(
+            install = { exec, id, _, _ ->
+                installs++
+                makeHandle(exec, id)
+            },
+            log = {}
+        )
+        val noop = XposedInterface.Hooker { chain -> chain.proceed() }
+
+        // Installing the same (executable, id) twice must replace, never install twice.
+        val first = registry.hookMethod("Test#1", method, hooker = noop)
+        registry.hookMethod("Test#1", method, hooker = noop)
+        assertEquals(1, installs)
+        assertEquals(1, replaces)
+        assertEquals(1, registry.activeCount)
+
+        // After unhooking, installing again registers cleanly.
+        val current = registry.hookMethod("Test#1", method, hooker = noop)
+        registry.unhookHandle(current)
+        assertEquals(0, registry.activeCount)
+        assertFalse(first === current)
+
+        // Old hot-reload handles are claimed via replaceHook and unclaimed ones are unhooked.
+        val oldClaimed = makeHandle(method, "Test#claimed")
+        val oldStale = makeHandle(method, "Test#stale")
+        registry.registerOldHandles(listOf(oldClaimed, oldStale))
+
+        val beforeReplace = replaces
+        registry.hookMethod("Test#claimed", method, hooker = noop)
+        assertEquals(beforeReplace + 1, replaces)
+        assertEquals(1, registry.drainUnclaimedOldHandles())
+        assertTrue(oldStale.unhooked)
+        assertFalse(oldClaimed.unhooked)
     }
 }

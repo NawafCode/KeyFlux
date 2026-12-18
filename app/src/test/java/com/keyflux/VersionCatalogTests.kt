@@ -1,5 +1,8 @@
 package com.keyflux
 
+import com.keyflux.config.FlagCatalog
+import com.keyflux.config.VersionCatalog
+import com.keyflux.hooks.gboard.FlagsOverrideManager
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -32,7 +35,7 @@ class VersionCatalogTests {
     fun `absent list matches the scan for the sample flags`() {
         assertTrue(absent.contains("enable_emoji_predictor_tflite_engine"))
         assertFalse(absent.contains("enable_writing_tools_v2"))
-        assertFalse(absent.contains("enable_multilingual_typing"))
+        assertFalse(absent.contains("enable_grammar_checker"))
         assertFalse(absent.contains("enable_nwp_tflite_engine"))
     }
 

@@ -12,6 +12,7 @@
     public <init>();
 }
 
--keepclassmembers class * {
-    public static ** Companion;
+# Preserved for cross-classloader hot-reload unwrapping in TextMacroHooker.
+-keep class com.keyflux.hooks.gboard.TextMacroHooker$KeyFluxInputConnection {
+    public android.view.inputmethod.InputConnection unwrapKeyFluxTarget();
 }

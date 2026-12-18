@@ -1,32 +1,21 @@
 package com.keyflux
 
+import com.keyflux.config.FlagCatalog
+import com.keyflux.config.PreferenceSpecs
+import com.keyflux.ui.Strings
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
-/* guards the injected list: sections, prefix, duplicates, translations */
+/* guards PreferenceSpecs: prefix, uniqueness, derived lists, flag catalog, and string keys */
 class PreferenceSpecsTests {
-
-    private val english = Localization.translations["en"]!!
-
-    @Test
-    fun `every section is a known anchor section`() {
-        for (item in PreferenceSpecs.items) {
-            assertTrue(
-                "Item '${item.key}' uses unknown section '${item.section}'",
-                PluginEntry.SECTION_ANCHORS.containsKey(item.section)
-            )
-        }
-    }
 
     @Test
     fun `every key is keyflux-prefixed`() {
         val all = PreferenceSpecs.switchKeys +
             PreferenceSpecs.inputKeys +
             PreferenceSpecs.experimentalKeys +
-            PreferenceSpecs.bottomKeys
+            PreferenceSpecs.actionKeys
         assertTrue(all.isNotEmpty())
         for (key in all) {
             assertTrue("Key '$key' must start with keyflux_", key.startsWith("keyflux_"))
@@ -38,14 +27,16 @@ class PreferenceSpecsTests {
         val all = PreferenceSpecs.switchKeys +
             PreferenceSpecs.inputKeys +
             PreferenceSpecs.experimentalKeys +
-            PreferenceSpecs.bottomKeys
+            PreferenceSpecs.actionKeys
         assertEquals("Duplicate keys in PreferenceSpecs", all.size, all.toSet().size)
     }
 
     @Test
     fun `derived lists mirror the item list`() {
-        assertEquals(PreferenceSpecs.items.size,
-            PreferenceSpecs.switchKeys.size + PreferenceSpecs.inputKeys.size + PreferenceSpecs.bottomKeys.size)
+        assertEquals(
+            PreferenceSpecs.items.size,
+            PreferenceSpecs.switchKeys.size + PreferenceSpecs.inputKeys.size + PreferenceSpecs.actionKeys.size
+        )
         assertEquals(
             PreferenceSpecs.items.filterIsInstance<PreferenceSpecs.Toggle>().map { it.key },
             PreferenceSpecs.switchKeys
@@ -56,32 +47,23 @@ class PreferenceSpecsTests {
         )
         assertEquals(
             PreferenceSpecs.items.filterIsInstance<PreferenceSpecs.Action>().map { it.key },
-            PreferenceSpecs.bottomKeys
+            PreferenceSpecs.actionKeys
         )
     }
 
     @Test
-    fun `PluginEntry lists are the specs (no duplicated copy)`() {
-        assertEquals(PreferenceSpecs.switchKeys, PluginEntry.INJECTED_SWITCH_KEYS)
-        assertEquals(PreferenceSpecs.inputKeys, PluginEntry.INJECTED_INPUT_KEYS)
-        assertEquals(PreferenceSpecs.experimentalKeys, PluginEntry.INJECTED_EXPERIMENTAL_KEYS)
-        assertEquals(PreferenceSpecs.bottomKeys, PluginEntry.BOTTOM_KEYS)
-    }
-
-    @Test
-    fun `every toggle and number key has English title and summary`() {
+    fun `every toggle, number, and action row has title and summary in Strings`() {
         val keys = PreferenceSpecs.switchKeys + PreferenceSpecs.inputKeys + PreferenceSpecs.experimentalKeys
         for (key in keys) {
-            assertNotNull("Missing '$key" + "_title'", english[key.removePrefix("keyflux_") + "_title"])
-            assertNotNull("Missing '$key" + "_summary'", english[key.removePrefix("keyflux_") + "_summary"])
+            val base = key.removePrefix("keyflux_")
+            assertTrue("Missing '${base}_title'", "${base}_title" in Strings.keys)
+            assertTrue("Missing '${base}_summary'", "${base}_summary" in Strings.keys)
         }
-    }
-
-    @Test
-    fun `force stop action has localized text`() {
-        assertNotNull(english["force_stop_title"])
-        assertNotNull(english["force_stop_summary"])
-        assertTrue(PluginEntry.BOTTOM_KEYS.contains(PreferenceSpecs.KEY_FORCE_STOP))
+        for (base in listOf("macro_manager", "profile_manager", "force_stop", "status", "supported", "hot_reload")) {
+            assertTrue("Missing '${base}_title'", "${base}_title" in Strings.keys)
+            assertTrue("Missing '${base}_summary'", "${base}_summary" in Strings.keys)
+        }
+        assertTrue(PreferenceSpecs.actionKeys.contains(PreferenceSpecs.KEY_FORCE_STOP))
     }
 
     @Test
@@ -120,22 +102,5 @@ class PreferenceSpecsTests {
                 FlagCatalog.featureFlags.containsKey(key)
             )
         }
-    }
-
-    @Test
-    fun `every spec key is localized in all supported languages`() {
-        val keys = PreferenceSpecs.switchKeys + PreferenceSpecs.inputKeys + PreferenceSpecs.experimentalKeys
-        for ((lang, map) in Localization.translations) {
-            for (key in keys) {
-                assertNotNull("[$lang] missing " + key + "_title", map[key.removePrefix("keyflux_") + "_title"])
-                assertNotNull("[$lang] missing " + key + "_summary", map[key.removePrefix("keyflux_") + "_summary"])
-            }
-            for (key in listOf("macro_manager", "profile_manager", "force_stop", "status", "supported")) {
-                assertNotNull("[$lang] missing ${key}_title", map["${key}_title"])
-                assertNotNull("[$lang] missing ${key}_summary", map["${key}_summary"])
-            }
-        }
-        // sanity: locale pinning must not affect dictionary contents
-        Locale.setDefault(Locale.ENGLISH)
     }
 }

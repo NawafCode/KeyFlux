@@ -1,13 +1,14 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.text.SimpleDateFormat
 
 plugins {
     id 'com.android.application'
-    id 'kotlin-android'
 }
 
 android {
     namespace 'com.keyflux'
-    compileSdk 36
+    compileSdk = 37
+    compileSdkMinor = 0
 
     defaultConfig {
         applicationId "com.keyflux"
@@ -58,36 +59,39 @@ android {
         }
     }
 
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            def versionName = variant.versionName
-            def versionCode = variant.versionCode
-            def buildType = variant.buildType.name
-            def appName = "KeyFlux"
-
-            def date = new Date()
-            def sdf = new SimpleDateFormat("yyyyMMdd_HHmmss")
-            sdf.setTimeZone(TimeZone.getTimeZone("UTC"))
-            def formattedDate = sdf.format(date) + "Z"
-
-            def apkName = "${appName}_${buildType}_${versionName}_${versionCode}_${formattedDate}.apk"
-            output.outputFileName = apkName
-        }
-    }
-
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = '17'
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def buildType = variant.buildType ?: variant.name
+        def sdf = new SimpleDateFormat("yyyyMMdd_HHmmss")
+        sdf.setTimeZone(TimeZone.getTimeZone("UTC"))
+        def formattedDate = sdf.format(new Date()) + "Z"
+
+        variant.outputs.each { output ->
+            def versionName = output.versionName.getOrElse("1.1.3")
+            def versionCode = output.versionCode.getOrElse(11)
+            output.outputFileName.set("KeyFlux_${buildType}_${versionName}_${versionCode}_${formattedDate}.apk")
+        }
     }
 }
 
 dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
+    implementation 'io.github.libxposed:service:102.0.0'
     implementation 'org.luckypray:dexkit:2.2.0'
 
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'io.github.libxposed:api:102.0.0'
+    testImplementation 'io.github.libxposed:service:102.0.0'
 }

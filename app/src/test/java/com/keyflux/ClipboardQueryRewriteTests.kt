@@ -1,5 +1,7 @@
 package com.keyflux
 
+import com.keyflux.hooks.gboard.ClipboardHooker
+import com.keyflux.hooks.gboard.ClipboardQueryRewriter
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,7 +17,7 @@ class ClipboardQueryRewriteTests {
         sortOrder: String?,
         clipSize: Int = 10,
         clipTimeMillis: Long = threeDays
-    ): ClipboardHooker.QueryRewrite =
+    ): ClipboardQueryRewriter.QueryRewrite =
         ClipboardHooker.rewriteQuery(selection, args, sortOrder, clipSize, clipTimeMillis, now)
 
     @Test
@@ -153,5 +155,35 @@ class ClipboardQueryRewriteTests {
         ) { it.second }
         assertEquals(15, noHeaders.size)
         assertFalse(noHeaders.contains(hdrRecent))
+    }
+
+    @Test
+    fun `unpinnedRange locates items with or without a leading recent header`() {
+        val recent = "HDR_RECENT"
+        val pinned = "HDR_PINNED"
+        assertEquals(1..2, ClipboardHooker.unpinnedRange(listOf(recent, "u1", "u2", pinned, "p1"), recent, pinned))
+        assertEquals(0..1, ClipboardHooker.unpinnedRange(listOf("u1", "u2", pinned, "p1"), recent, pinned))
+        assertNull(ClipboardHooker.unpinnedRange(listOf(recent, pinned, "p1"), recent, pinned))
+        assertNull(ClipboardHooker.unpinnedRange(listOf(recent, "u1", "u2"), recent, pinned))
+    }
+
+    @Test
+    fun `huge clip retention span never underflows below epoch zero`() {
+        val hundredYears = 36500L * 24 * 60 * 60 * 1000
+        val q = rewrite("timestamp >= ?", arrayOf("999"), null, clipTimeMillis = hundredYears)
+        assertEquals("0", q.selectionArgs!![0])
+
+        val d = ClipboardHooker.rewriteDelete("timestamp < ?", arrayOf("999"), hundredYears, now)
+        assertEquals("0", d!![0])
+    }
+
+    @Test
+    fun `shouldBlockByMetadata respects EXTRA_IS_SENSITIVE and blocked timestamp cache`() {
+        assertFalse(ClipboardHooker.shouldBlockByMetadata(false, true, true, 100L, 100L))
+        assertTrue(ClipboardHooker.shouldBlockByMetadata(true, true, false, 100L, -1L))
+        assertTrue(ClipboardHooker.shouldBlockByMetadata(true, false, true, 100L, -1L))
+        assertTrue(ClipboardHooker.shouldBlockByMetadata(true, false, false, 555L, 555L))
+        assertFalse(ClipboardHooker.shouldBlockByMetadata(true, false, false, 556L, 555L))
+        assertFalse(ClipboardHooker.shouldBlockByMetadata(true, false, false, 0L, 0L))
     }
 }

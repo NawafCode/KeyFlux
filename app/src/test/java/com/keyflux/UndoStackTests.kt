@@ -1,5 +1,7 @@
 package com.keyflux
 
+import com.keyflux.hooks.gboard.TextMacroHooker
+import com.keyflux.util.UndoStack
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

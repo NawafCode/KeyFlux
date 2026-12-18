@@ -39,3 +39,10 @@ build/
 
 # App build
 app/build/
+
+# Local reverse-engineering and tooling scratch
+/honeyboard_decoded/
+/honeyboard_extract/
+/honeyboard_jadx/
+/gboard_apk/
+/apktool_mcp_server_workspace/

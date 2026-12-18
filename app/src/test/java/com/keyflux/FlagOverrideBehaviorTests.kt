@@ -1,5 +1,7 @@
 package com.keyflux
 
+import com.keyflux.config.FlagCatalog
+import com.keyflux.hooks.gboard.FlagsOverrideManager
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -80,6 +82,16 @@ class FlagOverrideBehaviorTests {
         assertEquals("enable_split_keyboard", FlagsOverrideManager.extractFlagName(flag))
     }
 
+    @Test fun `extractFlagName caches fields across repeated calls and ignores non-String field a`() {
+        class NonStringA(@Suppress("unused") val a: Int, val realName: String)
+        val first = NonStringA(1, "enable_ai_core_llm")
+        val second = NonStringA(2, "enable_grammar_checker")
+        assertEquals("enable_ai_core_llm", FlagsOverrideManager.extractFlagName(first))
+        assertEquals("enable_grammar_checker", FlagsOverrideManager.extractFlagName(second))
+        assertEquals("plain_string_flag", FlagsOverrideManager.extractFlagName("plain_string_flag"))
+        assertNull(FlagsOverrideManager.extractFlagName(""))
+    }
+
     /* override evaluation */
 
     @Test fun `unknown flag returns null (no override needed)`() {
@@ -95,10 +107,8 @@ class FlagOverrideBehaviorTests {
         val prefs = mapOf("keyflux_enable_ai" to true)
         val aiFlags = listOf(
             "enable_ai_core_llm",
-            "enable_emojify", "enable_emojify_settings_option",
-            "enable_smart_reply",
-            "enable_inline_suggestions", "enable_custom_sticker_tab",
-            "enable_sticker_predictions_while_typing", "enable_animated_emoji_content_suggestions",
+            "enable_emojify_settings_option", "enable_custom_sticker_tab",
+            "enable_animated_emoji_content_suggestions",
             "show_animated_emoji_in_expression_moment"
         )
         for (flag in aiFlags) {
@@ -118,8 +128,6 @@ class FlagOverrideBehaviorTests {
         val prefs = mapOf("keyflux_enable_ai" to true)
         val langTagFlags = listOf(
             "enable_emojify_language_tags", "enable_emojify_model_language_tags",
-            "enable_expression_moment_language_tags",
-            "enable_expression_moment_proactive_emoji_kitchen_language_tags",
             "enable_dynamic_art_language_tags",
             "enable_tenor_trending_term_v2_for_language_tags"
         )
@@ -141,7 +149,7 @@ class FlagOverrideBehaviorTests {
             "enable_grammar_checker", "enable_on_device_proofread",
             "enable_llm_based_grammar_checker", "enable_writing_tools_cooperative_mode",
             "enable_text_conversion", "enable_highlight_voice_reconversion_composing_text",
-            "nga_enable_undo_delete", "enable_proofread"
+            "nga_enable_undo_delete"
         )
         for (flag in grammarFlags) {
             assertEquals("Flag $flag should be true", true, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
@@ -165,7 +173,7 @@ class FlagOverrideBehaviorTests {
             "enable_conversation_id_in_training_cache", "enable_auto_correction_stats",
             "enable_spatial_stats",
             "enable_spell_checker_stats", "enable_typo_stats",
-            "voice_donation_promo_banner", "voice_donation_confirm_banner"
+            "enable_writing_tools_log_with_proofread"
         )
         for (flag in disabledFlags) {
             assertEquals("Flag $flag should be false", false, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
@@ -232,7 +240,7 @@ class FlagOverrideBehaviorTests {
     @Test fun `Multilingual flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_multilingual" to true)
         val mlFlags = listOf(
-            "enable_multilingual_typing", "enable_crank_for_first_supported_locale_in_multilingual",
+            "enable_crank_for_first_supported_locale_in_multilingual",
             "enable_crank_for_primary_locale_in_multilingual",
             "enable_speech_enhancement_for_multilang_users"
         )
@@ -249,9 +257,7 @@ class FlagOverrideBehaviorTests {
             "enable_auto_float_keyboard_in_landscape",
             "enable_auto_float_keyboard_in_multi_window",
             "enable_auto_float_keyboard_in_freeform",
-            "enable_split_keyboard_on_tablet_large",
-            "enable_split_keyboard",
-            "enable_enter_exit_animation"
+            "enable_split_keyboard_on_tablet_large"
         )
         for (flag in floatFlags) {
             assertEquals("Flag $flag should be true", true, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
@@ -261,7 +267,7 @@ class FlagOverrideBehaviorTests {
     @Test fun `Emoji Kitchen flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_emoji_kitchen" to true)
         val emojiFlags = listOf(
-            "enable_emoji_kitchen_browse", "enable_emoji_kitchen_browse_entry_point_v2",
+            "enable_emoji_kitchen_browse_entry_point_v2",
             "enable_emoji_kitchen_for_zero_state_emojis", "enable_embedded_photo_picker",
             "enable_play_emoji_kitchen_mix_animation"
         )
@@ -273,8 +279,7 @@ class FlagOverrideBehaviorTests {
     @Test fun `Access point flags enabled returns true`() {
         val prefs = mapOf("keyflux_enable_access_point" to true)
         val apFlags = listOf(
-            "enable_access_points_menu_redesign", "enable_access_point_keyboard",
-            "use_system_font"
+            "enable_access_points_menu_redesign", "enable_access_point_keyboard"
         )
         for (flag in apFlags) {
             assertEquals("Flag $flag should be true", true, FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
@@ -299,10 +304,14 @@ class FlagOverrideBehaviorTests {
         assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_multiword_predictions_as_inline_from_crank_cifg", prefs))
     }
 
-    @Test fun `Proactive emoji flags enabled returns true`() {
+    @Test fun `Proactive emoji flags return wildcard`() {
         val prefs = mapOf("keyflux_enable_proactive_emoji" to true)
-        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_proactive_emoji_kitchen", prefs))
-        assertEquals(true, FlagsOverrideManager.evaluateFlagOverride("enable_expression_moment", prefs))
+        for (flag in listOf(
+            "enable_expression_moment_proactive_emoji_kitchen_language_tags",
+            "enable_expression_moment_language_tags"
+        )) {
+            assertEquals("*", FlagsOverrideManager.evaluateFlagOverride(flag, prefs))
+        }
     }
 
     @Test fun `TFLite engine flags enabled returns true`() {
@@ -323,6 +332,13 @@ class FlagOverrideBehaviorTests {
         val prefs = mapOf("keyflux_enable_ai" to true, "keyflux_enable_privacy" to true)
         // enable_logging_for_emoji_search_query is in the privacy disabled list
         assertEquals(false, FlagsOverrideManager.evaluateFlagOverride("enable_logging_for_emoji_search_query", prefs))
+    }
+
+    @Test fun `grammar never turns on writing tools metrics`() {
+        val flag = "enable_writing_tools_log_with_proofread"
+        assertNull(FlagsOverrideManager.evaluateFlagOverride(flag, mapOf("keyflux_enable_grammar" to true)))
+        val both = mapOf("keyflux_enable_grammar" to true, "keyflux_enable_privacy" to true)
+        assertEquals(false, FlagsOverrideManager.evaluateFlagOverride(flag, both))
     }
 
     @Test fun `privacy flags win even over a per-app override`() {
@@ -353,7 +369,7 @@ class FlagOverrideBehaviorTests {
     @Test fun `enabling one feature does not override another feature's flags`() {
         val prefs = mapOf("keyflux_enable_ai" to true)
         assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_grammar_checker", prefs))
-        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_multilingual_typing", prefs))
+        assertNull(FlagsOverrideManager.evaluateFlagOverride("enable_crank_for_primary_locale_in_multilingual", prefs))
     }
 
     /* edge cases */

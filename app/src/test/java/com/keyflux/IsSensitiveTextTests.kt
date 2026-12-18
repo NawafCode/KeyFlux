@@ -1,5 +1,6 @@
 package com.keyflux
 
+import com.keyflux.config.PreferencesManager
 import org.junit.Assert.*
 import org.junit.Test
 

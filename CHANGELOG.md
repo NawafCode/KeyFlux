@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Standalone `SettingsActivity` backed by libxposed Remote Preferences**: manages every toggle, clipboard limit, custom macro, per-app profile, supported versions list, and live feature status report independently via `io.github.libxposed:service:102.0.0` (`XposedService#getRemotePreferences`), with automatic one-time migration from v1.1.3. Open from your Xposed manager or KeyFlux's App Info (**Additional settings**); no launcher icon.
+- **Instant Hot Reload button**: triggers `XposedService#hotReloadModule` directly from `SettingsActivity` to reload KeyFlux inside the running Gboard process without force stopping.
+- **Central idempotent `HookRegistry`**: prevents duplicate hook registrations per `(Executable, id)` and cleanly coordinates hook replacement across hot reloads.
+
+### Changed
+- **Lean architecture & package layout**: reorganized sources into `com.keyflux.{config,hooks.gboard,ui,util}` (~41% fewer production Kotlin lines; `classes.dex` reduced to ~202 KB) with unidirectional settings sync (SettingsActivity writes, Gboard reads) and read-only diagnostics over `SettingsBridge`.
+- **Standard Android string resources**: migrated all 9 languages from in-memory `Localization.kt` to `res/values*/strings.xml` with a compile-time `Strings` resource map.
+- **Lightweight update check**: replaced the in-app APK downloader/installer with conditional ETag release checks in `SettingsActivity` that open GitHub Releases in the browser.
+- **Build toolchain**: upgraded to Gradle 9.9.3, AGP 9.5.3 (Built-in Kotlin 2.2.10), `compileSdk 37`, and `io.github.libxposed:service:102.0.0` with native `libxposed:lint`.
+
+### Removed
+- Gboard settings screen UI injection (`SettingsInjector`, `PreferenceUIHelper`, `SectionProfile`), exported `ContentProvider` sync, in-app APK installer (`UpdateInstallerActivity`), and `REQUEST_INSTALL_PACKAGES` permission.
+- Hardcoded legacy AES preference decryption key/IV.
+
+### Fixed
+- **Hot-path performance**: replaced `java.lang.reflect.Proxy` in `TextMacroHooker` with `InputConnectionWrapper` (+ `Api33KeyFluxInputConnection`), added O(1) `FlagCatalog` lookup maps, and cached reflected `Field[]` arrays in `FlagsOverrideManager`.
+- **Android 12+ clipboard toast spam & retention underflow**: `ClipboardHooker#hasPrimaryClip` now checks `ClipDescription` metadata (`EXTRA_IS_SENSITIVE` + `lastBlockedClipTimestamp`) without calling `getPrimaryClip()`, caches `SemClipData#getClipData`, and clamps retention cutoffs against negative timestamps.
+- **AMOLED `ColorStateList` & hook ordering**: added public-API fallback in `ThemeHooker` and ensured clipboard hooks install before `FlagsManager` reads `listHooked`.
+- **Redesign Access Point Menu**: the description no longer promises a silk theme, system font and custom themes, which no flag behind it provides.
+- **Feature status accuracy**: the flag scan now matches whole names. It used to match substrings, so flags Gboard had dropped still counted as present when a longer name contained them.
+- **Flag catalog**: removed 15 names that no Gboard build from 18.6.8 to 18.8.4 registers as a flag (preference keys and leftovers).
+- **Proactive Emoji Kitchen**: the toggle now drives the two flags Gboard actually reads. They used to sit under Smart Typing Features, which no longer turns them on.
+- **Grammar checker privacy**: the toggle no longer enables the writing-tools metrics flag, and Privacy & Analytics Flags forces it off.
+
 ## [1.1.3] - 2026-12-15
 
 ### Added

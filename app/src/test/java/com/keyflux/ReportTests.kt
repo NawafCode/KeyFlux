@@ -1,20 +1,20 @@
 package com.keyflux
 
-import org.junit.Assert.*
-import org.junit.Before
+import com.keyflux.config.FeatureStatus
+import com.keyflux.config.PreferenceSpecs
+import com.keyflux.config.VersionCatalog
+import com.keyflux.hooks.gboard.ThemeHooker
+import com.keyflux.ui.Strings
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Locale
 
-// The report, the supported-versions row and the update check are pure logic;
-// this pins them without a device.
+// Pure logic tests for FeatureStatus, VersionCatalog, and ThemeHooker helpers.
 class ReportTests {
 
     private val noHooks = emptySet<String>()
-
-    @Before
-    fun pinLocale() {
-        Locale.setDefault(Locale.ENGLISH)
-    }
 
     private fun state(toggle: String, enabled: Boolean, failed: Set<String> = noHooks) =
         FeatureStatus.stateOf(toggle, enabled, failed, emptySet(), 176125038L)
@@ -60,52 +60,37 @@ class ReportTests {
             failedHooks = noHooks,
             unavailable = emptySet(),
             versionCode = 176125038L
-        ) { it }
+        ) { key -> if (key == "status_missing_prefix") "missing: " else key }
         val tf = items.first { it.toggle == "keyflux_enable_tflite_engine" }
         assertEquals(FeatureStatus.State.PARTIAL, tf.state)
-        assertTrue(tf.apresent())
+        assertTrue(tf.present.isNotEmpty())
         assertTrue(tf.note!!.contains("enable_emoji_predictor_tflite_engine"))
     }
 
-    private fun FeatureStatus.Item.apresent() = present.isNotEmpty()
-
     @Test
-    fun `the reach caveat resolves to a real string, not the raw key`() {
-        val items = FeatureStatus.items(emptyMap(), noHooks, emptySet(), 176125038L) { it -> it }
+    fun `secure clipboard and force incognito carry caveats backed by valid Strings keys`() {
+        val items = FeatureStatus.items(emptyMap(), noHooks, emptySet(), 176125038L) { it }
         val secure = items.first { it.toggle == "keyflux_secure_clipboard" }
-        // the caveat is looked up without the suffix the title lambda adds
-        assertTrue(secure.caveat!!.startsWith("Clipboard protection") ||
-            secure.caveat.contains("الكيبورد"))
-    }
+        assertEquals("status_note_keyboard_only", secure.caveat)
+        assertTrue(secure.caveat in Strings.keys)
 
-    @Test
-    fun `secure clipboard and force incognito carry caveats, ordinary rows do not`() {
-        val items = FeatureStatus.items(emptyMap(), noHooks, emptySet(), 176125038L) { it -> it }
-        val secure = items.first { it.toggle == "keyflux_secure_clipboard" }
-        assertNotNull(secure.caveat)
         val incognito = items.first { it.toggle == "keyflux_force_incognito" }
-        assertNotNull(incognito.caveat)
-        assertTrue(
-            incognito.caveat!!.contains("voice typing") || incognito.caveat.contains("بالصوت")
-        )
+        assertEquals("status_note_incognito_voice", incognito.caveat)
+        assertTrue(incognito.caveat in Strings.keys)
+
         val ai = items.first { it.toggle == "keyflux_enable_ai" }
         assertNull(ai.caveat)
     }
 
     @Test
-    fun `report covers every toggle plus the retention numbers`() {
+    fun `report covers every toggle plus the retention numbers with valid title keys`() {
         val items = FeatureStatus.items(emptyMap(), noHooks, emptySet(), 176125038L) { it }
         val keys = items.map { it.toggle }.toSet()
         assertTrue(keys.containsAll(PreferenceSpecs.switchKeys))
         assertTrue(keys.containsAll(PreferenceSpecs.experimentalKeys))
         assertTrue(keys.containsAll(PreferenceSpecs.inputKeys))
-    }
-
-    @Test
-    fun `every section of a toggle is also a preference section`() {
-        for (key in PreferenceSpecs.switchKeys + PreferenceSpecs.experimentalKeys) {
-            val section = FeatureStatus.sectionOf(key)
-            assertTrue(section, section == "experimental" || section in SectionProfile.sections)
+        for (item in items) {
+            assertTrue("Title key '${item.title}' missing from Strings", item.title in Strings.keys)
         }
     }
 
@@ -117,23 +102,6 @@ class ReportTests {
         assertEquals("release", known[0].kind)
         assertEquals("18.8.3.1022711984", known[1].versionName)
         assertEquals("release", known[1].kind)
-    }
-
-    @Test
-    fun `section ids are pinned for the measured builds`() {
-        assertEquals(0x7f140a6d, SectionProfile.measuredIds(176125038L)["settings_header_language"])
-        assertEquals(0x7f140a6d, SectionProfile.measuredIds(176125094L)["settings_header_language"])
-        assertEquals(0x7f140a76, SectionProfile.measuredIds(176125094L)["settings_header_theme"])
-    }
-
-    @Test
-    fun `status text has a body and a state name in every language`() {
-        for ((lang, map) in Localization.translations) {
-            Locale.setDefault(Locale.ENGLISH)
-            for (key in listOf("status_body", "state_on", "state_off", "update_failed")) {
-                assertNotNull("[$lang] $key", map[key])
-            }
-        }
     }
 
     @Test
@@ -193,11 +161,12 @@ class ReportTests {
             failedHooks = noHooks,
             unavailable = setOf("enable_nwp_tflite_engine"),
             versionCode = 999L
-        ) { it }
+        ) { key -> if (key == "status_missing_prefix") "missing: " else key }
         val tf = items.first { it.toggle == "keyflux_enable_tflite_engine" }
         assertEquals(FeatureStatus.State.PARTIAL, tf.state)
         assertEquals(listOf("enable_nwp_tflite_engine"), tf.absent)
         assertEquals(listOf("enable_emoji_predictor_tflite_engine"), tf.present)
+        assertNotNull(tf.note)
         assertTrue(tf.note!!.startsWith("missing: "))
     }
 
@@ -206,5 +175,22 @@ class ReportTests {
         assertEquals(0xFF000000.toInt(), ThemeHooker.darkenKeepingAlpha(0xFF202124.toInt()))
         assertEquals(0x80000000.toInt(), ThemeHooker.darkenKeepingAlpha(0x80202124.toInt()))
         assertEquals(0x00000000, ThemeHooker.darkenKeepingAlpha(0x00202124))
+    }
+
+    @Test
+    fun `force incognito reports NO_HOOK when onStartInput fails`() {
+        assertEquals(
+            FeatureStatus.State.NO_HOOK,
+            state("keyflux_force_incognito", true, setOf("InputMethodService#onStartInput"))
+        )
+        assertEquals(
+            "state_nohook",
+            FeatureStatus.unavailableReasonKey(
+                "keyflux_force_incognito",
+                setOf("InputMethodService#onStartInput"),
+                emptySet(),
+                176125038L
+            )
+        )
     }
 }

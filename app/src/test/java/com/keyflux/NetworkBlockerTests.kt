@@ -1,5 +1,6 @@
 package com.keyflux
 
+import com.keyflux.hooks.gboard.NetworkBlocker
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull

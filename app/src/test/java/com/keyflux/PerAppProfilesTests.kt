@@ -1,5 +1,7 @@
 package com.keyflux
 
+import com.keyflux.config.FlagCatalog
+import com.keyflux.config.PerAppProfiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -10,7 +12,7 @@ class PerAppProfilesTests {
 
     private val profiles = mapOf<String, Map<String, Any>>(
         "com.whatsapp" to mapOf("enable_grammar_checker" to true),
-        "com.termux" to mapOf("enable_multilingual_typing" to false)
+        "com.termux" to mapOf("enable_crank_for_primary_locale_in_multilingual" to false)
     )
 
     @Test fun `null package has no override`() {
@@ -23,16 +25,16 @@ class PerAppProfilesTests {
 
     @Test fun `profiled flag returns its value`() {
         assertEquals(true, PerAppProfiles.overrideFor(profiles, "com.whatsapp", "enable_grammar_checker"))
-        assertEquals(false, PerAppProfiles.overrideFor(profiles, "com.termux", "enable_multilingual_typing"))
+        assertEquals(false, PerAppProfiles.overrideFor(profiles, "com.termux", "enable_crank_for_primary_locale_in_multilingual"))
     }
 
     @Test fun `unset flag in a profiled package has no override`() {
-        assertNull(PerAppProfiles.overrideFor(profiles, "com.whatsapp", "enable_multilingual_typing"))
+        assertNull(PerAppProfiles.overrideFor(profiles, "com.whatsapp", "enable_crank_for_primary_locale_in_multilingual"))
     }
 
     @Test fun `buildProfile maps every flag of a toggle to its state`() {
         val flags = PerAppProfiles.buildProfile(mapOf("keyflux_enable_multilingual" to true))
-        assertTrue(flags["enable_multilingual_typing"] == true)
+        assertTrue(flags["enable_crank_for_primary_locale_in_multilingual"] == true)
         for (flag in FlagCatalog.featureFlags["keyflux_enable_multilingual"]!!) {
             assertEquals(true, flags[flag])
         }
