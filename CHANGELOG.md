@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.2.0] - 2026-12-19
 
 ### Added
 - **Standalone `SettingsActivity` backed by libxposed Remote Preferences**: manages every toggle, clipboard limit, custom macro, per-app profile, supported versions list, and live feature status report independently via `io.github.libxposed:service:102.0.0` (`XposedService#getRemotePreferences`), with automatic one-time migration from v1.1.3. Open from your Xposed manager or KeyFlux's App Info (**Additional settings**); no launcher icon.
