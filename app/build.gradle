@@ -30,6 +30,11 @@ android {
         disable 'ExpiredTargetSdkVersion'
     }
 
+    // Lets JVM tests build PluginEntry, whose fields extend Android classes.
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true

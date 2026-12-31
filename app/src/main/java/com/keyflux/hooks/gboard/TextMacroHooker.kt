@@ -3,9 +3,11 @@ package com.keyflux.hooks.gboard
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import android.os.Bundle
 import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputContentInfo
 import android.view.inputmethod.TextAttribute
 import com.keyflux.PluginEntry
 import com.keyflux.util.MacroEngine
@@ -35,6 +37,10 @@ object TextMacroHooker {
 
     @Volatile
     private var cached: Wrapped? = null
+
+    // Set on the calling thread while commitContent runs, so the hook below
+    // returns the framework's own connection.
+    private val committingContent = ThreadLocal<Boolean>()
 
     internal fun clearUndo() {
         cached?.wrapper?.clearUndo()
@@ -73,6 +79,7 @@ object TextMacroHooker {
             ) { chain ->
                 val result = chain.proceed()
                 val raw = result as? InputConnection ?: return@hookMethod result
+                if (committingContent.get() == true) return@hookMethod result
                 try {
                     // Never double-wrap our own wrapper from this generation.
                     if (raw is KeyFluxInputConnection) return@hookMethod raw
@@ -160,6 +167,19 @@ object TextMacroHooker {
         override fun sendKeyEvent(event: KeyEvent?): Boolean {
             recordKeyDelete(event)
             return original.sendKeyEvent(event)
+        }
+
+        // Before sending an image the framework grants the app read access to
+        // it, but only if getCurrentInputConnection() is the same object as the
+        // connection committing it. Our wrapper fails that check and the app
+        // then cannot open the image, so step aside for the call.
+        override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: Bundle?): Boolean {
+            committingContent.set(true)
+            return try {
+                original.commitContent(inputContentInfo, flags, opts)
+            } finally {
+                committingContent.remove()
+            }
         }
 
         protected fun handleCommitText(
