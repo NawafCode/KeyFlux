@@ -87,7 +87,7 @@ internal object FeatureStatus {
                 "feature_unavailable_theme"
             "Init" in failedHooks ->
                 "state_nohook"
-            flags.isNotEmpty() && ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) ->
+            flags.isNotEmpty() && "FlagsManager" in failedHooks ->
                 "feature_unavailable_flags"
             flags.isNotEmpty() && !VersionCatalog.toggleAvailable(toggle, versionCode) ->
                 "feature_unavailable_version"
@@ -111,7 +111,7 @@ internal object FeatureStatus {
         if ("Init" in failedHooks) return State.NO_HOOK
         val flags = flagsFor(toggle)
         if (flags.isNotEmpty()) {
-            if ("FlagsManager" in failedHooks || "DexKitBridge" in failedHooks) return State.NO_HOOK
+            if ("FlagsManager" in failedHooks) return State.NO_HOOK
             if (!VersionCatalog.toggleAvailable(toggle, versionCode)) return State.MISSING
         }
         if (dependentHooks[toggle].orEmpty().any { it in failedHooks }) return State.NO_HOOK

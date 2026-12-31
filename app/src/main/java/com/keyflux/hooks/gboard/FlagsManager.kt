@@ -17,12 +17,14 @@ object FlagsManager {
         return try {
             val method = dexMethod.getMethodInstance(classLoader)
             plugin.hookMethod("ReadConfig", method) { chain ->
+                plugin.health.recordHit("ReadConfig")
                 val forced = try {
                     // instance calls carry the flag in `this`, static ones as arg 0
                     val source = chain.thisObject ?: chain.args.firstOrNull()
                     val name = source?.let { plugin.flagsOverride.getFlagName(it) }
                     if (name != null) {
                         plugin.flagsOverride.evaluateFlagOverride(name)?.also {
+                            plugin.health.recordEffect("ReadConfig")
                             plugin.log("flag $name -> $it")
                         }
                     } else null
@@ -35,6 +37,7 @@ object FlagsManager {
             true
         } catch (t: Throwable) {
             plugin.logAlways("ReadConfig hook failed ($tag): ${t.message}")
+            plugin.health.markFailed("ReadConfig", reason = t.message.orEmpty())
             false
         }
     }

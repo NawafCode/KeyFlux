@@ -28,6 +28,7 @@ internal class SettingsBridge(private val plugin: PluginEntry) : BroadcastReceiv
         const val EXTRA_VERSION_NAME = "version_name"
         const val EXTRA_LAST_PACKAGE = "last_package"
         const val EXTRA_LEGACY_PREFS = "legacy_prefs"
+        const val EXTRA_HOOK_STATS = "hook_stats"
     }
 
     private var registeredOn: Context? = null
@@ -73,6 +74,7 @@ internal class SettingsBridge(private val plugin: PluginEntry) : BroadcastReceiv
                 putStringArrayList(EXTRA_UNAVAILABLE_FLAGS, ArrayList(plugin.unavailableFlags))
                 putLong(EXTRA_VERSION_CODE, plugin.versionCode)
                 putString(EXTRA_VERSION_NAME, CompatibilityManager.getVersionName(context))
+                putBundle(EXTRA_HOOK_STATS, plugin.health.snapshotBundle())
                 plugin.lastFocusedPackage?.let { putString(EXTRA_LAST_PACKAGE, it) }
                 if (legacy.isNotEmpty()) {
                     putBundle(EXTRA_LEGACY_PREFS, Bundle().apply {

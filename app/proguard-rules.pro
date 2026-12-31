@@ -16,3 +16,5 @@
 -keep class com.keyflux.hooks.gboard.TextMacroHooker$KeyFluxInputConnection {
     public android.view.inputmethod.InputConnection unwrapKeyFluxTarget();
 }
+# The API 33+ subclass must keep the suffix that unwrapIfPreviousGeneration matches.
+-keepnames class * extends com.keyflux.hooks.gboard.TextMacroHooker$KeyFluxInputConnection

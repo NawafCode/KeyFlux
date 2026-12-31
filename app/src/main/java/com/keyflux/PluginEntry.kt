@@ -11,6 +11,7 @@ import com.keyflux.hooks.gboard.TextMacroHooker
 import com.keyflux.ui.SettingsBridge
 import com.keyflux.util.CompatibilityManager
 import com.keyflux.util.DexKitLoader
+import com.keyflux.util.HookHealthTracker
 import com.keyflux.util.HookRegistry
 import com.keyflux.util.Reflect
 import io.github.libxposed.api.XposedInterface
@@ -97,6 +98,7 @@ class PluginEntry : XposedModule() {
     internal val prefs = PreferencesManager(this)
     internal val flagsOverride = FlagsOverrideManager(this)
     internal val settingsBridge = SettingsBridge(this)
+    internal val health = HookHealthTracker()
     internal val coordinator = GboardHookCoordinator(this)
 
     @Volatile
@@ -309,9 +311,13 @@ class PluginEntry : XposedModule() {
     ): XposedInterface.HookHandle =
         hookMethod(id, Reflect.findMethod(className, classLoader, methodName, *paramTypes), mode, hooker)
 
-    internal fun tryHook(tag: String, block: () -> Unit) {
+    // True when the hook is in place. A later success clears an earlier failure
+    // of the same tag, so a retry that works does not leave its row disabled.
+    internal fun tryHook(tag: String, block: () -> Unit): Boolean {
         try {
             block()
+            failedHooks.remove(tag)
+            return true
         } catch (e: NoSuchMethodException) {
             logAlways("missing method: $tag")
             failedHooks.add(tag)
@@ -325,5 +331,6 @@ class PluginEntry : XposedModule() {
             logAlways("hook setup failed: $tag: ${t.message}")
             failedHooks.add(tag)
         }
+        return false
     }
 }

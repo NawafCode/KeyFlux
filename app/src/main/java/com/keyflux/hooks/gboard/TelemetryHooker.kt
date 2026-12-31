@@ -53,7 +53,9 @@ object TelemetryHooker {
             val tag = "TelemetryHooker#${method.declaringClass.name}#${method.name}"
             plugin.tryHook(tag) {
                 plugin.hookMethod(tag, method) { chain ->
+                    plugin.health.recordHit("TelemetryHooker")
                     if (plugin.prefs.blockTelemetry) {
+                        plugin.health.recordEffect("TelemetryHooker")
                         plugin.log("telemetry dropped")
                         null
                     } else {
@@ -69,6 +71,7 @@ object TelemetryHooker {
             plugin.failedHooks.add("TelemetryHooker")
             return false
         }
+        plugin.failedHooks.remove("TelemetryHooker")
         return true
     }
 }

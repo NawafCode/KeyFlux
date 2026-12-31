@@ -97,11 +97,17 @@ class ReportTests {
     @Test
     fun `supported versions lists the measured builds`() {
         val known = VersionCatalog.known.values.sortedByDescending { it.versionCode }
-        assertEquals(2, known.size)
+        assertEquals(5, known.size)
         assertEquals("18.8.4.1022711984", known[0].versionName)
-        assertEquals("release", known[0].kind)
-        assertEquals("18.8.3.1022711984", known[1].versionName)
+        assertEquals("lite_release", known[0].kind)
+        assertEquals("18.8.4.1022711984", known[1].versionName)
         assertEquals("release", known[1].kind)
+        assertEquals("18.8.3.1022711984", known[2].versionName)
+        assertEquals("release", known[2].kind)
+        assertEquals("18.6.10.1002251336", known[3].versionName)
+        assertEquals("release", known[3].kind)
+        assertEquals("18.6.8.1002251336", known[4].versionName)
+        assertEquals("release", known[4].kind)
     }
 
     @Test

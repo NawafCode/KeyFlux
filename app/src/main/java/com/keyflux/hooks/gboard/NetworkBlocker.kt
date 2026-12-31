@@ -13,6 +13,7 @@ import java.net.URI
 import java.net.URL
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 // Airplane mode: block Java sockets, NIO channels, URL connections, and Cronet
 // requests inside the keyboard process while leaving loopback open.
@@ -31,6 +32,10 @@ object NetworkBlocker {
     // and Android 14+ Mainline HttpEngine loaded outside Gboard's APK).
     private val hookedEngines: MutableSet<Class<*>> =
         Collections.newSetFromMap(ConcurrentHashMap<Class<*>, Boolean>())
+
+    // Engine methods hooked so far. hookedEngines also holds classes that had
+    // nothing to hook, so it cannot answer whether Cronet is covered.
+    private val hookedEngineMethods = AtomicInteger(0)
 
     fun isLocalhost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
@@ -71,6 +76,7 @@ object NetworkBlocker {
         val passthrough = XposedInterface.ExceptionMode.PASSTHROUGH
 
         fun checkBlockHost(address: Any?) {
+            plugin.health.recordHit("NetworkBlocker")
             val blocked = try {
                 val host = hostOf(address)
                 if (plugin.prefs.airplaneMode && shouldBlock(host)) host else null
@@ -79,12 +85,14 @@ object NetworkBlocker {
                 null
             }
             if (blocked != null) {
+                plugin.health.recordEffect("NetworkBlocker")
                 plugin.log("airplane: blocked $blocked")
                 throw IOException("KeyFlux airplane mode")
             }
         }
 
         fun checkBlockUrl(url: URL?) {
+            plugin.health.recordHit("NetworkBlocker")
             val blocked = try {
                 plugin.prefs.airplaneMode && shouldBlockUrl(url)
             } catch (t: Throwable) {
@@ -92,6 +100,7 @@ object NetworkBlocker {
                 false
             }
             if (blocked) {
+                plugin.health.recordEffect("NetworkBlocker")
                 plugin.log("airplane: blocked ${url?.host}")
                 throw IOException("KeyFlux airplane mode")
             }
@@ -232,7 +241,8 @@ object NetworkBlocker {
         return classes
     }
 
-    internal fun hookCronet(plugin: PluginEntry, classLoader: ClassLoader, classNames: Set<String>) {
+    // True when Cronet is covered, including engines a builder hook got to first.
+    internal fun hookCronet(plugin: PluginEntry, classLoader: ClassLoader, classNames: Set<String>): Boolean {
         var hooked = 0
         for (name in classNames) {
             val clazz = try {
@@ -243,6 +253,7 @@ object NetworkBlocker {
             hooked += hookEngineHierarchy(plugin, clazz)
         }
         if (hooked > 0) plugin.log("cronet hooked: $hooked methods")
+        return hookedEngineMethods.get() > 0
     }
 
     internal fun hookEngineHierarchy(plugin: PluginEntry, startClass: Class<*>): Int {
@@ -256,6 +267,7 @@ object NetworkBlocker {
             }
             clazz = clazz.superclass
         }
+        hookedEngineMethods.addAndGet(hooked)
         return hooked
     }
 
@@ -271,10 +283,12 @@ object NetworkBlocker {
                     if (params.isEmpty() || params[0] != String::class.java) continue
                     try {
                         plugin.hookMethod(id, method) { chain ->
+                            plugin.health.recordHit("Cronet")
                             if (plugin.prefs.airplaneMode) {
                                 val url = chain.args.firstOrNull() as? String
                                 val host = hostOfUrl(url)
                                 if (url != null && shouldBlock(host)) {
+                                    plugin.health.recordEffect("Cronet")
                                     plugin.log("airplane: blocked cronet ${host ?: "unknown"}")
                                     val rewritten = chain.args.toTypedArray()
                                     rewritten[0] = BLOCKED_URL
@@ -292,6 +306,7 @@ object NetworkBlocker {
                     if (params.isEmpty() || params[0] != URL::class.java) continue
                     try {
                         plugin.hookMethod(id, method, mode = passthrough) { chain ->
+                            plugin.health.recordHit("Cronet")
                             val target = chain.args.firstOrNull() as? URL
                             val blocked = try {
                                 plugin.prefs.airplaneMode && shouldBlockUrl(target)
@@ -300,6 +315,7 @@ object NetworkBlocker {
                                 false
                             }
                             if (blocked) {
+                                plugin.health.recordEffect("Cronet")
                                 plugin.log("airplane: blocked cronet openConnection ${target?.host}")
                                 throw IOException("KeyFlux airplane mode")
                             }

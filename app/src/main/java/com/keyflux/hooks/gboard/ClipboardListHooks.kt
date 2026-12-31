@@ -5,6 +5,7 @@ import android.database.Cursor
 import com.keyflux.PluginEntry
 import com.keyflux.util.Reflect
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.enums.StringMatchType
 import org.luckypray.dexkit.wrap.DexMethod
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -18,6 +19,12 @@ internal object ClipboardListHooks {
 
     private const val RETENTION_MARKER = "getUnpinnedItemTimeLimitInMilliSeconds"
     private const val CLIPBOARD_KEYBOARD = "com.google.android.apps.inputmethod.libs.clipboard.ClipboardKeyboard"
+    // Source-name strings Gboard keeps in its logger calls even after R8
+    // renames the declaring class.
+    private const val RETENTION_LOG_TAG =
+        "com/google/android/apps/inputmethod/libs/clipboard/ClipboardContentProviderUtils"
+    private const val ADAPTER_LOG_TAG =
+        "com/google/android/apps/inputmethod/libs/clipboard/ClipboardAdapter"
 
     private val listHookedFlag = AtomicBoolean(false)
     val listHooked: Boolean get() = listHookedFlag.get()
@@ -51,7 +58,9 @@ internal object ClipboardListHooks {
             log("retention method scan failed: ${t.message}")
             emptyList()
         }
-        val hit = found.firstOrNull() ?: return null
+        val hit = found.firstOrNull { it.returnTypeName == "long" }
+            ?: findRetentionByLogTag(bridge, log)
+            ?: return null
         return try {
             hit.toDexMethod().serialize().also { log("retention limit method: $it") }
         } catch (_: Throwable) {
@@ -59,17 +68,41 @@ internal object ClipboardListHooks {
         }
     }
 
-    fun hookRetentionLimit(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?) {
-        if (serialized.isNullOrEmpty()) return
+    // Stable fallback: the class carries its original source name in the
+    // logger tag; the retention method is its static (Context) long helper.
+    private fun findRetentionByLogTag(bridge: DexKitBridge, log: (String) -> Unit) =
+        try {
+            bridge.findMethod {
+                matcher {
+                    declaredClass {
+                        addUsingString(RETENTION_LOG_TAG, StringMatchType.Equals)
+                    }
+                    returnType("long")
+                    paramTypes("android.content.Context")
+                }
+            }.firstOrNull {
+                it.returnTypeName == "long" &&
+                    it.paramTypeNames == listOf("android.content.Context")
+            }
+        } catch (t: Throwable) {
+            log("retention log-tag scan failed: ${t.message}")
+            null
+        }
+
+    // Reports the retention hook only. The list loader is optional: some builds
+    // (lite_release) do not have it, and that says nothing about this method.
+    fun hookRetentionLimit(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?): Boolean {
+        if (serialized.isNullOrEmpty()) return false
         val method = try {
             DexMethod(serialized).getMethodInstance(classLoader)
         } catch (t: Throwable) {
             plugin.log("retention limit resolve failed: ${t.message}")
-            return
+            return false
         }
-        if (method.returnType != Long::class.javaPrimitiveType) return
-        plugin.tryHook("ClipboardRetentionLimit") {
+        if (method.returnType != Long::class.javaPrimitiveType) return false
+        val hooked = plugin.tryHook("ClipboardRetentionLimit") {
             plugin.hookMethod("ClipboardRetentionLimit", method) {
+                plugin.health.recordHit("ClipboardRetentionLimit")
                 ClipboardQueryRewriter.resolveRetentionLimitMillis(
                     plugin.prefs.clipboardTextTime,
                     System.currentTimeMillis()
@@ -78,6 +111,7 @@ internal object ClipboardListHooks {
             plugin.log("retention limit hooked: ${method.declaringClass.name}#${method.name}")
         }
         hookClipListLoader(plugin, method.declaringClass)
+        return hooked
     }
 
     private fun resolveClipItemMeta(clipItemClass: Class<*>): ClipItemMeta? {
@@ -221,7 +255,7 @@ internal object ClipboardListHooks {
             log("adapter trim scan failed: ${t.message}")
             emptyList()
         }
-        val hit = found.firstOrNull() ?: return null
+        val hit = found.firstOrNull() ?: findAdapterTrimByLogTag(bridge, log) ?: return null
         return try {
             hit.toDexMethod().serialize().also { log("adapter trim method: $it") }
         } catch (_: Throwable) {
@@ -229,26 +263,56 @@ internal object ClipboardListHooks {
         }
     }
 
-    fun hookAdapterTrim(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?) {
-        if (serialized.isNullOrEmpty()) return
+    // Stable fallback for builds where the adapter no longer holds a
+    // ClipboardKeyboard field: the ClipboardAdapter logger tag stays in the
+    // class and the trim method shape (void(), HashSet + List.remove(int)) is
+    // unchanged.
+    private fun findAdapterTrimByLogTag(bridge: DexKitBridge, log: (String) -> Unit) =
+        try {
+            bridge.findMethod {
+                matcher {
+                    declaredClass {
+                        addUsingString(ADAPTER_LOG_TAG, StringMatchType.Equals)
+                    }
+                    returnType("void")
+                    paramCount(0)
+                    addInvoke {
+                        declaredClass("java.util.HashSet")
+                        name("<init>")
+                    }
+                    addInvoke {
+                        declaredClass("java.util.List")
+                        name("remove")
+                        paramTypes("int")
+                    }
+                }
+            }.firstOrNull()
+        } catch (t: Throwable) {
+            log("adapter trim log-tag scan failed: ${t.message}")
+            null
+        }
+
+    fun hookAdapterTrim(plugin: PluginEntry, classLoader: ClassLoader, serialized: String?): Boolean {
+        if (serialized.isNullOrEmpty()) return false
         val trimMethod = try {
             DexMethod(serialized).getMethodInstance(classLoader)
         } catch (t: Throwable) {
             plugin.log("adapter trim resolve failed: ${t.message}")
-            return
+            return false
         }
         val adapterClass = trimMethod.declaringClass
         val itemsField = adapterClass.declaredFields.firstOrNull { f ->
             !Modifier.isStatic(f.modifiers) && f.type == List::class.java
-        }?.apply { isAccessible = true } ?: return
+        }?.apply { isAccessible = true } ?: return false
         val recountMethod: Method? = adapterClass.declaredMethods.singleOrNull { m ->
             !Modifier.isStatic(m.modifiers) && Modifier.isPrivate(m.modifiers) &&
                 m.returnType == Void.TYPE && m.parameterTypes.isEmpty()
         }?.apply { isAccessible = true }
         val notifyChangedMethod: Method? = findNotifyDataSetChanged(adapterClass)
 
-        plugin.tryHook("ClipboardAdapterTrim") {
+        return plugin.tryHook("ClipboardAdapterTrim") {
             plugin.hookMethod("ClipboardAdapterTrim", trimMethod) { chain ->
+                plugin.health.recordHit("ClipboardAdapterTrim")
                 val adapter = chain.thisObject
                 val meta = clipItemMeta
                 if (adapter != null && meta != null) {

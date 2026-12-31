@@ -154,8 +154,42 @@ internal class FlagsOverrideManager(private val plugin: PluginEntry) {
                 return hit
             }
         }
+        findReadConfigByFlagClass(bridge)?.let {
+            log("readconfig: flag-class fallback -> ${it.serialize()}")
+            return it
+        }
         log("readconfig method not found")
         return null
+    }
+
+    // Stable fallback: the flag reader is the no-arg Object method of the
+    // class that owns the "Invalid flag: " message. The obfuscated class and
+    // method names change every build; the message and method shape do not.
+    private fun findReadConfigByFlagClass(bridge: DexKitBridge): DexMethod? {
+        return try {
+            val classes = bridge.findClass {
+                matcher {
+                    addUsingString("Invalid flag: ", StringMatchType.Equals)
+                }
+            }
+            for (clazz in classes) {
+                val methods = bridge.findMethod {
+                    matcher {
+                        declaredClass(clazz.name)
+                        returnType("java.lang.Object")
+                        paramCount(0)
+                    }
+                }
+                val hit = methods.firstOrNull {
+                    it.name != "toString" && !Modifier.isStatic(it.modifiers)
+                }
+                if (hit != null) return hit.toDexMethod()
+            }
+            null
+        } catch (t: Throwable) {
+            log("readconfig flag-class fallback failed: ${t.message}")
+            null
+        }
     }
 
     // Shape check on the resolved signature: the reader returns Object and, for

@@ -26,9 +26,26 @@ class VersionCatalogTests {
     @Test
     fun `every absent name is a real catalog flag`() {
         val catalog = FlagCatalog.allFlagNames()
-        for (flag in absent) {
-            assertTrue("$flag is not in FlagCatalog", flag in catalog)
+        for ((code, profile) in VersionCatalog.known) {
+            for (flag in profile.absent) {
+                assertTrue("$flag ($code) is not in FlagCatalog", flag in catalog)
+            }
         }
+    }
+
+    @Test
+    fun `18 dot 6 and 18 dot 8 lite profiles match their dex audits`() {
+        val v186 = VersionCatalog.known[176072046L]!!
+        assertEquals(VersionCatalog.known[176072158L]!!.absent, v186.absent)
+        assertTrue(v186.absent.contains("writing_tools_v2_enable_smart_reply_panel"))
+        assertFalse(v186.absent.contains("enable_emoji_predictor_tflite_engine"))
+
+        val lite = VersionCatalog.known[176125098L]!!
+        assertEquals("lite_release", lite.kind)
+        assertEquals(10, lite.absent.size)
+        assertTrue(lite.absent.contains("enable_emoji_predictor_tflite_engine"))
+        assertTrue(lite.absent.contains("enable_custom_sticker_tab"))
+        assertFalse(lite.absent.contains("writing_tools_v2_enable_smart_reply_panel"))
     }
 
     @Test

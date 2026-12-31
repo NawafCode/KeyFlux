@@ -2,13 +2,18 @@ package com.keyflux.ui
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
+import android.view.Gravity
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import com.keyflux.BuildConfig
 import com.keyflux.PluginEntry
@@ -16,6 +21,7 @@ import com.keyflux.config.FlagCatalog
 import com.keyflux.config.PerAppProfiles
 import com.keyflux.config.PreferenceSpecs
 import com.keyflux.config.VersionCatalog
+import com.keyflux.util.HookHealthTracker
 import com.keyflux.util.MacroEngine
 import com.keyflux.util.UpdateChecker
 
@@ -45,6 +51,113 @@ internal object SettingsDialogs {
             .setTitle(title)
             .setMessage(text)
             .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(android.R.string.copy) { _, _ ->
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(title, text))
+                Toast.makeText(activity, android.R.string.copy, Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    fun showDiagnosticsDialog(
+        activity: Activity,
+        title: String,
+        headerText: String,
+        hookStats: List<HookHealthTracker.HookStat>,
+        fallbackText: String
+    ) {
+        val p = SettingsTheme.palette(activity)
+        val dp = { v: Int -> SettingsTheme.dp(activity, v) }
+        val scroll = ScrollView(activity)
+        val root = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+
+        root.addView(TextView(activity).apply {
+            text = headerText
+            textSize = 13f
+            setTextColor(p.textSecondary)
+            setPadding(0, 0, 0, dp(10))
+        })
+
+        val copyLines = StringBuilder(headerText).append("\n\n")
+        if (hookStats.isEmpty()) {
+            root.addView(TextView(activity).apply {
+                text = fallbackText
+                textSize = 13f
+                setTextColor(p.textPrimary)
+            })
+            copyLines.append(fallbackText)
+        } else {
+            for (stat in hookStats) {
+                val (badgeBg, badgeFg) = when (stat.stage) {
+                    HookHealthTracker.HookStage.VERIFIED -> p.okBg to p.okFg
+                    HookHealthTracker.HookStage.INSTALLED -> p.accentContainer to p.onAccentContainer
+                    HookHealthTracker.HookStage.FAILED,
+                    HookHealthTracker.HookStage.MISSING -> p.errBg to p.errFg
+                    HookHealthTracker.HookStage.PENDING -> p.warnBg to p.warnFg
+                }
+
+                val card = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = SettingsTheme.rounded(p.surfaceElevated, dp(14).toFloat(), p.outline, dp(1))
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+
+                val topRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                topRow.addView(TextView(activity).apply {
+                    text = stat.id
+                    textSize = 13.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(p.textPrimary)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                topRow.addView(TextView(activity).apply {
+                    text = "${stat.stage.name} · ${stat.source.name}"
+                    textSize = 10.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(badgeFg)
+                    background = SettingsTheme.rounded(badgeBg, dp(10).toFloat())
+                    setPadding(dp(8), dp(3), dp(8), dp(3))
+                })
+                card.addView(topRow)
+
+                val metaLine = "hits=${stat.hits}  effects=${stat.effects}" +
+                    if (stat.detail.isNotEmpty()) "\n${stat.detail}" else ""
+                card.addView(TextView(activity).apply {
+                    text = metaLine
+                    textSize = 11.5f
+                    setTextColor(p.textSecondary)
+                    setPadding(0, dp(4), 0, 0)
+                })
+                root.addView(card)
+
+                copyLines.append("${stat.id} [${stat.stage.name}/${stat.source.name}] ")
+                    .append("hits=${stat.hits} effects=${stat.effects}")
+                if (stat.detail.isNotEmpty()) copyLines.append(" (${stat.detail})")
+                copyLines.append("\n")
+            }
+            copyLines.append("\n").append(fallbackText)
+        }
+
+        scroll.addView(root)
+        AlertDialog.Builder(activity)
+            .setTitle(title)
+            .setView(scroll)
+            .setPositiveButton(android.R.string.ok, null)
+            .setNeutralButton(android.R.string.copy) { _, _ ->
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(title, copyLines.toString()))
+                Toast.makeText(activity, android.R.string.copy, Toast.LENGTH_SHORT).show()
+            }
             .show()
     }
 

@@ -80,6 +80,7 @@ object TextMacroHooker {
                 val result = chain.proceed()
                 val raw = result as? InputConnection ?: return@hookMethod result
                 if (committingContent.get() == true) return@hookMethod result
+                plugin.health.recordHit("InputConnection")
                 try {
                     // Never double-wrap our own wrapper from this generation.
                     if (raw is KeyFluxInputConnection) return@hookMethod raw

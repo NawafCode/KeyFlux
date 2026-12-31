@@ -9,12 +9,30 @@ package com.keyflux.config
 // the newest profile plus a dex scan, never a made-up list.
 internal object VersionCatalog {
 
+    // 18.6.8.1002251336 (176072046) and 18.6.10.1002251336 (176072158).
+    private val absentIn186: Set<String> = setOf(
+        "writing_tools_v2_enable_smart_reply_panel"
+    )
+
     // 18.8.3.1022711984 (176125038) and 18.8.4.1022711984 (176125094). From a
     // byte scan of classes*.dex (see .opencode/plan/flag-audit-18.8.3.txt).
     // Every other flag dropped in 18.8.x was removed from the catalog; this
     // one survives there because 18.6.x still ships it.
     private val absentIn188: Set<String> = setOf(
         "enable_emoji_predictor_tflite_engine"
+    )
+
+    // 18.8.4.1022711984 lite_release (176125098).
+    private val absentIn188Lite: Set<String> = absentIn188 + setOf(
+        "enable_auto_correction_stats",
+        "enable_conversation_id_in_training_cache",
+        "enable_custom_sticker_tab",
+        "enable_highlight_voice_reconversion_composing_text",
+        "enable_report_from_training_cache",
+        "enable_spatial_stats",
+        "enable_spell_checker_stats",
+        "enable_training_cache_metrics_processors",
+        "enable_typo_stats"
     )
 
     data class Profile(
@@ -26,11 +44,15 @@ internal object VersionCatalog {
         fun present(flag: String): Boolean = flag !in absent
     }
 
-    // Every build that was scanned. Flags and anchors both come from this table,
-    // so a new build is added once and both features follow.
+    // Every build that was scanned. Flags come from this table; method/class
+    // discovery is always structural in DexKit and never pinned to obfuscated
+    // names, so a new build only needs its scanned absent-flag profile added.
     val known: Map<Long, Profile> = listOf(
+        Profile(176072046L, "18.6.8.1002251336", "release", absentIn186),
+        Profile(176072158L, "18.6.10.1002251336", "release", absentIn186),
         Profile(176125038L, "18.8.3.1022711984", "release", absentIn188),
-        Profile(176125094L, "18.8.4.1022711984", "release", absentIn188)
+        Profile(176125094L, "18.8.4.1022711984", "release", absentIn188),
+        Profile(176125098L, "18.8.4.1022711984", "lite_release", absentIn188Lite)
     ).associateBy { it.versionCode }
 
     // Above the newest known build the table stops being evidence: a later

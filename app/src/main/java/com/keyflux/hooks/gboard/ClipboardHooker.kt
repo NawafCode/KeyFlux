@@ -159,9 +159,10 @@ object ClipboardHooker {
                 continue
             }
 
-            val strictHint = hint == "content://" || hint == "inputmethod"
+            // Manifest-preserved names contain "Clipboard"; only accept a
+            // clipboard-looking provider so a loose hint cannot hook another
+            // ContentProvider in the process.
             val pick = matches.firstOrNull { isClipboardName(it.name) }
-                ?: matches.firstOrNull().takeIf { !strictHint }
             if (pick == null) continue
 
             providerName = pick.name
@@ -700,6 +701,7 @@ object ClipboardHooker {
                 android.view.inputmethod.EditorInfo::class.java,
                 Boolean::class.javaPrimitiveType!!
             ) { chain ->
+                plugin.health.recordHit("ClipboardHooker")
                 try {
                     val info = chain.args.firstOrNull() as? android.view.inputmethod.EditorInfo
                     if (info != null) {
