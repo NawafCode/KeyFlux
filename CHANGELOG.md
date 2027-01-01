@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.1] - 2027-01-01
+
+### Added
+- **Gboard 18.6 and 18.8.4 lite support**: measured `18.6.8.1002251336` (`176072046`), `18.6.10.1002251336` (`176072158`), and the `18.8.4.1022711984` lite release (`176125098`) in `VersionCatalog`.
+- **Hook health diagnostics**: the status report now shows, for each hook, whether it is installed, how it was found, and how often it ran and took effect. The report can be copied.
+- **Settings search**: filter the settings list by text.
+
+### Changed
+- **Redesigned settings screen**: card layout that follows the system light/dark mode and uses the system's dynamic colors on Android 12+.
+- **More resilient Gboard discovery**: fallback searches for the flag reader, clipboard retention limit, and clipboard list trim, based on strings Gboard keeps across builds. A cached hook target that no longer works is dropped and searched for again.
+
+### Fixed
+- **Images pasted from Gboard** could not be opened by the receiving app (#6).
+- **Clipboard provider detection** no longer falls back to a provider that is not a clipboard one.
+- **Feature status accuracy**: a DexKit failure no longer marks flag toggles as unavailable when the flag hook itself is working.
+
 ## [1.2.0] - 2026-12-19
 
 ### Added
