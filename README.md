@@ -30,9 +30,10 @@ It exposes selected hidden or experimental Gboard feature flags, expands clipboa
   * Deepens known dark surface colors (including `ColorStateList` selectors) and system colors to pure black while dark mode is active. Matching uses color values rather than resource names, so it survives obfuscated builds.
 
 * **Settings, Hot Reload & Diagnostics**
-  * **Standalone settings screen** — opened from your Xposed manager's module settings action or the **Additional settings** row in Android App Info (no launcher icon). Settings sync unidirectionally to Gboard through libxposed API 102 `RemotePreferences` with zero exported content providers and automatic one-time migration from v1.1.3.
+  * **Standalone settings screen** — opened from your Xposed manager's module settings action or the **Additional settings** row in Android App Info (no launcher icon). Settings sync unidirectionally to Gboard through libxposed API 102 `RemotePreferences` with zero exported content providers and automatic one-time migration from v1.1.3. The screen follows the system light/dark mode, uses dynamic colors on Android 12+, and has a search field to filter settings.
   * **Instant Hot Reload** — reload KeyFlux inside the running Gboard process directly from settings via `XposedService#hotReloadModule`, without force stopping the keyboard.
   * **Feature status report** — queries live hook health from Gboard over a signature-protected read-only broadcast and displays each feature's actual runtime state (works, works partially, off, missing in this build, or broken hook) plus reach caveats.
+  * **Hook health diagnostics** — for each hook, shows whether it is installed, how it was found, and how often it ran and took effect, with a button to copy the report.
   * **Supported versions & update check** — shows measured Gboard builds, checks `NawafCode/KeyFlux` releases on GitHub via conditional ETag requests, and opens the releases page in your browser when tapped.
   * **9 languages** — localized via standard Android `res/values*/strings.xml` (English, Arabic, Persian, Urdu, Spanish, French, German, Russian, Turkish).
 
@@ -55,7 +56,7 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 | Hook frameworks | libxposed API 102 required ([Vector](https://github.com/JingMatrix/Vector) 2.2+ or any API 102 framework with `XposedService` remote preferences & `autoHotReload`) |
 | Architecture | `arm64-v8a`, `armeabi-v7a` |
 | Android versions | 8.0 (API 26) and newer |
-| Gboard versions | Measured on `18.8.3.1022711984` and `18.8.4.1022711984`; other versions run on live DexKit scanning and disable missing toggles instead of crashing |
+| Gboard versions | Measured on `18.6.8.1002251336`, `18.6.10.1002251336`, `18.8.3.1022711984`, and `18.8.4.1022711984` (release and lite); other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
 * Some Gboard flags are controlled remotely by Google and may not activate even when forced locally.
 * On Samsung ROMs running Gboard, Samsung clipboard reads (`SemClipboardManager`) are hooked alongside the AOSP manager; other OEM clipboard forks are not covered.
