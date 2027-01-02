@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.2] - 2027-01-02
+
+### Added
+- **Gboard 18.6.9 support**: measured `18.6.9.1002251336` (`176072102`) in `VersionCatalog`.
+
+### Changed
+- **Undo takes back the whole typed word**: `;undo` used to remove one letter at a time. Scripts written without spaces between words, such as Chinese, Japanese, and Thai, still go key by key.
+- **Paste sanitizer keeps `ref` and `source`**: some sites use them to choose what a page shows.
+- **Feature status**: clipboard size and retention show "works partially", with the reason, while a limit built into Gboard still applies. The badge now updates right after a switch is flipped.
+
+### Fixed
+- **Paste sanitizer** removed text, brackets, or punctuation that touched a link. Only the link itself is rewritten now, and Amazon links that carry a product name are shortened too.
+- **Pinned clipboard items** could be hidden by the history size on Gboard builds that use the older clipboard query.
+- **Clipboard history stuck at 5 items** after upgrading from 1.2.0 on the Gboard 18.8 betas: searches stored as empty now run again after a KeyFlux update.
+- **Cronet diagnostics** reported Cronet as missing while Airplane Mode was already blocking it.
+- **Settings**: corrected descriptions that were not accurate, and removed stray divider lines from search results.
+
 ## [1.2.1] - 2027-01-01
 
 ### Added
