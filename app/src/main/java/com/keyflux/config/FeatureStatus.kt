@@ -9,7 +9,7 @@ internal object FeatureStatus {
 
     enum class State {
         ON,         // hooked, every flag this build has is overridden
-        PARTIAL,    // hooked, some flags of this build are gone
+        PARTIAL,    // hooked, but some flags are gone or a limit of Gboard still applies
         OFF,        // hooked but the toggle is off
         MISSING,    // every flag of this feature is gone from this build
         NO_HOOK     // the hooker that backs it failed
@@ -57,6 +57,21 @@ internal object FeatureStatus {
         "keyflux_secure_clipboard" to "status_note_keyboard_only",
         "keyflux_force_incognito" to "status_note_incognito_voice"
     )
+
+    // Gboard shows no more recent copies than this unless its list is hooked.
+    private const val GBOARD_CLIP_CAP = 5
+
+    // Key of the note for a clipboard row that a limit built into Gboard still
+    // affects, or null when the setting applies in full.
+    fun clipLimitNote(toggle: String, clipSize: Int, failedHooks: Set<String>): String? = when {
+        toggle == "keyflux_clip_size" && clipSize > GBOARD_CLIP_CAP &&
+            ("ClipboardListLoader" in failedHooks || "ClipboardAdapterTrim" in failedHooks) ->
+            "status_note_clip_size"
+        // Gboard's cleanup deletes old rows by id, out of reach of the query hooks.
+        toggle == "keyflux_clip_days" && "ClipboardRetentionLimit" in failedHooks ->
+            "status_note_clip_days"
+        else -> null
+    }
 
     private fun flagsFor(toggle: String): List<String> = when (toggle) {
         "keyflux_enable_privacy" -> FlagCatalog.privacyTrueFlags + FlagCatalog.privacyFalseFlags
@@ -106,7 +121,8 @@ internal object FeatureStatus {
         enabled: Boolean,
         failedHooks: Set<String>,
         unavailable: Set<String>,
-        versionCode: Long
+        versionCode: Long,
+        clipSize: Int = 0
     ): State {
         if ("Init" in failedHooks) return State.NO_HOOK
         val flags = flagsFor(toggle)
@@ -121,6 +137,7 @@ internal object FeatureStatus {
         // call it partial, even before the scan finishes.
         val gone = VersionCatalog.absentFlags(toggle, versionCode)
         if (gone.isNotEmpty() || flags.any { it in unavailable }) return State.PARTIAL
+        if (clipLimitNote(toggle, clipSize, failedHooks) != null) return State.PARTIAL
         return State.ON
     }
 
@@ -139,6 +156,7 @@ internal object FeatureStatus {
         val toggles = toggleSpecs.map { it.key }
         val extra = PreferenceSpecs.items.filterIsInstance<PreferenceSpecs.Number>().map { it.key }
         val numberKeys = extra.toSet()
+        val clipSize = PreferencesManager.resolveClipboardTextSize(prefs)
 
         return (toggles + extra).map { key ->
             // Number settings (retention days/size) apply their defaults whenever hooked.
@@ -148,11 +166,11 @@ internal object FeatureStatus {
             Item(
                 toggle = key,
                 title = text(key.removePrefix("keyflux_") + "_title"),
-                state = stateOf(key, enabled, failedHooks, unavailable, versionCode),
+                state = stateOf(key, enabled, failedHooks, unavailable, versionCode, clipSize),
                 present = flags - absent.toSet(),
                 absent = absent,
                 note = if (absent.isEmpty()) null else text("status_missing_prefix") + absent.joinToString(", "),
-                caveat = reachNote(key, text)
+                caveat = reachNote(key, text) ?: clipLimitNote(key, clipSize, failedHooks)?.let(text)
             )
         }
     }

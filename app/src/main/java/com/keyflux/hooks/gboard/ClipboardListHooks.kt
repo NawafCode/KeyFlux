@@ -26,6 +26,9 @@ internal object ClipboardListHooks {
     private const val ADAPTER_LOG_TAG =
         "com/google/android/apps/inputmethod/libs/clipboard/ClipboardAdapter"
 
+    // Each of these lifts a limit built into Gboard, see FeatureStatus.clipLimitNote.
+    val hookTags = setOf("ClipboardRetentionLimit", "ClipboardListLoader", "ClipboardAdapterTrim")
+
     private val listHookedFlag = AtomicBoolean(false)
     val listHooked: Boolean get() = listHookedFlag.get()
 

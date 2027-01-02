@@ -13,7 +13,7 @@ object ClipboardQueryRewriter {
 
     private val TIMESTAMP = Regex("(?i)timestamp\\s*>=\\s*\\?")
     private val TIMESTAMP_LT = Regex("(?i)timestamp\\s*<=?\\s*\\?")
-    private val LIMIT = Regex("(?i)\\blimit\\s+\\d+")
+    private val LIMIT = Regex("(?i)\\blimit\\s+(\\d+)")
 
     // Duration passed back to Gboard's retention helper: returning nowMillis for
     // "forever" makes both Instant.now().minusMillis(limit) and (now - limit)
@@ -123,7 +123,13 @@ object ClipboardQueryRewriter {
             }
         }
 
-        sortOrder?.let { LIMIT.find(it) }?.let { order = sortOrder.replaceRange(it.range, "limit $clipSize") }
+        // The size is for recent copies, the only query bound by time. Pinned items
+        // come through here too, and a lower limit would hide some of them.
+        val recent = selection == null || timeMatch != null
+        sortOrder?.let { LIMIT.find(it) }?.let {
+            val asked = it.groupValues[1].toIntOrNull() ?: Int.MAX_VALUE
+            if (recent || clipSize > asked) order = sortOrder.replaceRange(it.range, "limit $clipSize")
+        }
 
         return QueryRewrite(selection, args, order)
     }

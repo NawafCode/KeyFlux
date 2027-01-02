@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">La protection du presse-papiers couvre uniquement ce clavier : les autres applications lisent le presse-papiers elles-mêmes</string>
     <string name="status_note_incognito_voice">Désactiver l\'apprentissage personnalisé désactive aussi la saisie vocale dans Gboard. Utilisez les Profils par application pour les apps sensibles</string>
+    <string name="status_note_clip_size">Sur cette version de Gboard, la liste récente peut s\'arrêter à 5 éléments</string>
+    <string name="status_note_clip_days">Sur cette version de Gboard, les éléments non épinglés peuvent encore être supprimés après environ une heure</string>
     <string name="status_missing_prefix">manquants : </string>
     <string name="status_title">État des fonctions sur cette version</string>
     <string name="status_summary">Affiche ce qui fonctionne ou non (%d) — appuyez pour ouvrir la liste.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">Emoji Kitchen proactif</string>
     <string name="enable_proactive_emoji_summary">Suggestions interactives et animées de combinaison d\'emojis pendant la saisie</string>
     <string name="enable_tflite_engine_title">Moteur IA TFLite</string>
-    <string name="enable_tflite_engine_summary">Exécuter un réseau neuronal local pour une prédiction précise des mots et emojis</string>
+    <string name="enable_tflite_engine_summary">Garde active la prédiction de mots et d\'emojis sur l\'appareil. Gboard l\'active déjà par défaut : utile seulement si Google l\'a désactivée pour vous</string>
     <string name="enable_fast_access_title">Nouvelle barre d\'accès rapide</string>
-    <string name="enable_fast_access_summary">Activer la nouvelle barre d\'accès rapide et le design Google Sans</string>
+    <string name="enable_fast_access_summary">Garde active la barre d\'accès rapide. Gboard l\'active déjà par défaut : utile seulement si Google l\'a désactivée pour vous</string>
     <string name="feature_unavailable_clipboard">Indisponible : incompatibilité du hook du presse-papiers.</string>
     <string name="feature_unavailable_flags">Indisponible : incompatibilité du hook des flags système.</string>
     <string name="feature_unavailable_theme">Indisponible : incompatibilité du hook du thème.</string>

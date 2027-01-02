@@ -105,10 +105,12 @@ class SettingsActivity : Activity() {
         val titleText: String
     )
 
+    private class Row(val view: View, val searchText: String, val divider: View?)
+
     private data class SectionHolder(
         val header: TextView,
         val card: LinearLayout,
-        val childViews: MutableList<Pair<View, String>> = ArrayList()
+        val rows: MutableList<Row> = ArrayList()
     )
 
     private val switchHolders = LinkedHashMap<String, SwitchHolder>()
@@ -432,20 +434,19 @@ class SettingsActivity : Activity() {
     }
 
     private fun addRow(section: SectionHolder, view: View, searchText: String) {
-        if (section.card.childCount > 0) {
-            section.card.addView(View(this).apply {
-                setBackgroundColor(p.outline)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(1)
-                ).apply {
-                    marginStart = dp(16)
-                    marginEnd = dp(16)
-                }
-            })
+        val divider = if (section.rows.isEmpty()) null else View(this).apply {
+            setBackgroundColor(p.outline)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                marginStart = dp(16)
+                marginEnd = dp(16)
+            }
         }
+        if (divider != null) section.card.addView(divider)
         section.card.addView(view)
-        section.childViews.add(view to searchText.lowercase())
+        section.rows.add(Row(view, searchText.lowercase(), divider))
     }
 
     private fun makeRowContainer(onClick: (() -> Unit)? = null): LinearLayout = LinearLayout(this).apply {
@@ -506,7 +507,9 @@ class SettingsActivity : Activity() {
         }
         toggle.setOnCheckedChangeListener { _, checked ->
             if (updatingSwitches) return@setOnCheckedChangeListener
-            if (!RemotePrefsStore.save(key, checked)) {
+            if (RemotePrefsStore.save(key, checked)) {
+                applyBadge(badgeView, key, checked)
+            } else {
                 updatingSwitches = true
                 toggle.isChecked = !checked
                 updatingSwitches = false
@@ -552,7 +555,7 @@ class SettingsActivity : Activity() {
                     Toast.makeText(this, Strings.get(this, "invalid_number"), Toast.LENGTH_SHORT).show()
                 } else if (RemotePrefsStore.save(holder.key, parsed)) {
                     holder.currentValue = parsed.toString()
-                    holder.summaryView.text = numberSummary(holder.key, holder.currentValue)
+                    showNumber(holder)
                 }
             }
             .setNegativeButton(android.R.string.cancel, null)
@@ -694,15 +697,13 @@ class SettingsActivity : Activity() {
     }
 
     private fun applyFilter() {
-        val q = searchQuery
         for (section in sections) {
-            var visibleCount = 0
-            for ((view, hay) in section.childViews) {
-                val show = q.isEmpty() || hay.contains(q)
-                view.visibility = if (show) View.VISIBLE else View.GONE
-                if (show) visibleCount++
+            val states = filterRows(section.rows.map { it.searchText }, searchQuery)
+            for ((row, state) in section.rows.zip(states)) {
+                row.view.visibility = if (state.visible) View.VISIBLE else View.GONE
+                row.divider?.visibility = if (state.divider) View.VISIBLE else View.GONE
             }
-            val showSection = visibleCount > 0
+            val showSection = states.any { it.visible }
             section.header.visibility = if (showSection) View.VISIBLE else View.GONE
             section.card.visibility = if (showSection) View.VISIBLE else View.GONE
         }
@@ -782,8 +783,8 @@ class SettingsActivity : Activity() {
             holder.container.isEnabled = enabled
             holder.container.alpha = if (enabled) 1f else 0.55f
             holder.currentValue = value
-            holder.summaryView.text = if (reason != null) Strings.get(this, reason) else numberSummary(key, value)
-            applyBadge(holder.badgeView, key, true)
+            showNumber(holder)
+            if (reason != null) holder.summaryView.text = Strings.get(this, reason)
         }
 
         if (liveConnected) {
@@ -806,12 +807,23 @@ class SettingsActivity : Activity() {
         }
     }
 
-    private fun applyBadge(badge: TextView, key: String, enabled: Boolean) {
+    // The saved value, and below it the limit Gboard still puts on it, if any.
+    private fun showNumber(holder: NumberHolder) {
+        val number = holder.currentValue.toIntOrNull() ?: 0
+        val limit = if (liveConnected) FeatureStatus.clipLimitNote(holder.key, number, liveFailedHooks) else null
+        val summary = numberSummary(holder.key, holder.currentValue)
+        holder.summaryView.text = if (limit == null) summary else "$summary\n${Strings.get(this, limit)}"
+        applyBadge(holder.badgeView, holder.key, true, number)
+    }
+
+    private fun applyBadge(badge: TextView, key: String, enabled: Boolean, clipSize: Int = 0) {
         if (!liveConnected) {
             badge.visibility = View.GONE
             return
         }
-        val state = FeatureStatus.stateOf(key, enabled, liveFailedHooks, liveUnavailableFlags, liveVersionCode)
+        val state = FeatureStatus.stateOf(
+            key, enabled, liveFailedHooks, liveUnavailableFlags, liveVersionCode, clipSize
+        )
         val (bg, fg) = when (state) {
             FeatureStatus.State.ON -> p.okBg to p.okFg
             FeatureStatus.State.PARTIAL -> p.warnBg to p.warnFg
@@ -944,5 +956,17 @@ class SettingsActivity : Activity() {
             else -> "$value " + Strings.get(this, "days")
         }
         return Strings.get(this, key + "_summary").format(text)
+    }
+}
+
+internal data class RowState(val visible: Boolean, val divider: Boolean)
+
+// Rows a search leaves on screen. A divider sits above its row, so it only shows
+// when another visible row comes before that one.
+internal fun filterRows(searchTexts: List<String>, query: String): List<RowState> {
+    var shown = 0
+    return searchTexts.map { text ->
+        val visible = query.isEmpty() || query in text
+        RowState(visible, divider = visible && shown++ > 0)
     }
 }

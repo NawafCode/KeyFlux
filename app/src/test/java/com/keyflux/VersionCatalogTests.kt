@@ -36,6 +36,7 @@ class VersionCatalogTests {
     @Test
     fun `18 dot 6 and 18 dot 8 lite profiles match their dex audits`() {
         val v186 = VersionCatalog.known[176072046L]!!
+        assertEquals(VersionCatalog.known[176072102L]!!.absent, v186.absent)
         assertEquals(VersionCatalog.known[176072158L]!!.absent, v186.absent)
         assertTrue(v186.absent.contains("writing_tools_v2_enable_smart_reply_panel"))
         assertFalse(v186.absent.contains("enable_emoji_predictor_tflite_engine"))

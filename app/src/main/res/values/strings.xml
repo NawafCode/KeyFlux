@@ -5,6 +5,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">Clipboard protection covers this keyboard only: other apps read the clipboard themselves, so this block does not reach them</string>
     <string name="status_note_incognito_voice">Disabling personalized learning also disables voice typing in Gboard (slashed mic icon). Use Per-App Profiles for sensitive apps instead</string>
+    <string name="status_note_clip_size">On this Gboard version the recent list can stop at 5 copies</string>
+    <string name="status_note_clip_days">On this Gboard version unpinned copies can still be deleted after about an hour</string>
     <string name="status_missing_prefix">missing: </string>
     <string name="status_title">Feature status on this build</string>
     <string name="status_summary">What works and what does not (%d) - tap to open the list.</string>
@@ -16,7 +18,7 @@
     <string name="state_nohook">broken by a missing hook</string>
     <string name="supported_title">Supported versions</string>
     <string name="supported_summary">Tested against %s.</string>
-    <string name="supported_body">Builds this version was measured on:\n\n%s\n\nAny other build runs on the live scan only, so a dropped feature may still show as working. An unknown reason shows as a warning at the top of the screen.</string>
+    <string name="supported_body">Builds this version was measured on:\n\n%s\n\nAny other build runs on the live scan only, so a dropped feature may still show as working.</string>
     <string name="update_title">Check for updates</string>
     <string name="update_summary_unknown">Not checked yet - tap to check.</string>
     <string name="update_new">A newer release is available: %s. Tap to open the releases page.</string>
@@ -37,7 +39,7 @@
     <string name="enable_access_point_title">Redesign Access Point Menu</string>
     <string name="enable_access_point_summary">Use the newer layout for the features menu in the toolbar</string>
     <string name="service_inactive_title">Xposed service inactive</string>
-    <string name="service_inactive_summary">Enable KeyFlux in LSPosed Manager so settings sync automatically to Gboard. Changes are saved locally for now.</string>
+    <string name="service_inactive_summary">Enable KeyFlux in LSPosed Manager so settings sync automatically to Gboard. Settings stay locked until then.</string>
     <string name="status_gboard_inactive">Gboard is not running right now — your settings are saved and will apply when the keyboard starts.</string>
     <string name="hot_reload_title">Instant Hot Reload</string>
     <string name="hot_reload_summary">Reload KeyFlux inside Gboard without force stopping</string>
@@ -76,9 +78,9 @@
     <string name="enable_proactive_emoji_title">Proactive Emoji Kitchen</string>
     <string name="enable_proactive_emoji_summary">Interactive and animated emoji mashup suggestions while typing</string>
     <string name="enable_tflite_engine_title">TFLite AI Engine</string>
-    <string name="enable_tflite_engine_summary">Run local neural network for highly accurate next-word and emoji prediction</string>
+    <string name="enable_tflite_engine_summary">Keep word and emoji prediction on the device turned on. Gboard has it on by default, so this only helps if Google turned it off for you</string>
     <string name="enable_fast_access_title">New Fast Access Bar</string>
-    <string name="enable_fast_access_summary">Enable the new fast access toolbar and Google Sans redesign</string>
+    <string name="enable_fast_access_summary">Keep the fast access toolbar turned on. Gboard has it on by default, so this only helps if Google turned it off for you</string>
     <string name="feature_unavailable_clipboard">Unavailable: Clipboard hook incompatibility.</string>
     <string name="feature_unavailable_flags">Unavailable: System flags hook incompatibility.</string>
     <string name="feature_unavailable_theme">Unavailable: Theme hook incompatibility.</string>

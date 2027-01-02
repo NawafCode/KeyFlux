@@ -235,9 +235,10 @@ object TextMacroHooker {
                 else -> return null
             }
             val name = if (isUndo) "undo" else "redo"
+            val triggerLen = name.length + 1
+            if (isUndo) undoStack.joinTypedWord(before.dropLast(triggerLen))
             val peeked = (if (isUndo) undoStack.peekUndo() else undoStack.peekRedo()) ?: return null
             val effect = UndoStack.effect(peeked, isUndo)
-            val triggerLen = name.length + 1
 
             // Verify surrounding text still matches before deleting so moving the
             // cursor elsewhere never erases unrelated text.

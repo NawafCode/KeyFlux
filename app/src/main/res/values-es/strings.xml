@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">La protección del portapapeles cubre solo este teclado: otras aplicaciones leen el portapapeles por sí mismas</string>
     <string name="status_note_incognito_voice">Desactivar el aprendizaje personalizado también desactiva el dictado por voz en Gboard. Usa Perfiles por aplicación para apps sensibles</string>
+    <string name="status_note_clip_size">En esta versión de Gboard la lista reciente puede quedarse en 5 elementos</string>
+    <string name="status_note_clip_days">En esta versión de Gboard los elementos sin fijar aún pueden borrarse tras una hora aproximadamente</string>
     <string name="status_missing_prefix">faltan: </string>
     <string name="status_title">Estado de funciones en esta versión</string>
     <string name="status_summary">Muestra qué funciona y qué no (%d) — toca para abrir la lista.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">Cocina de emojis proactiva</string>
     <string name="enable_proactive_emoji_summary">Sugerencias interactivas y animadas de emojis mientras escribes</string>
     <string name="enable_tflite_engine_title">Motor de IA TFLite</string>
-    <string name="enable_tflite_engine_summary">Ejecutar red neuronal local para predicción precisa de palabras y emojis</string>
+    <string name="enable_tflite_engine_summary">Mantiene activa la predicción de palabras y emojis en el dispositivo. Gboard ya la activa por defecto, así que solo sirve si Google te la ha desactivado</string>
     <string name="enable_fast_access_title">Nueva barra de acceso rápido</string>
-    <string name="enable_fast_access_summary">Activar la nueva barra de acceso rápido y el diseño Google Sans</string>
+    <string name="enable_fast_access_summary">Mantiene activa la barra de acceso rápido. Gboard ya la activa por defecto, así que solo sirve si Google te la ha desactivado</string>
     <string name="feature_unavailable_clipboard">No disponible: incompatibilidad del hook del portapapeles.</string>
     <string name="feature_unavailable_flags">No disponible: incompatibilidad del hook de flags del sistema.</string>
     <string name="feature_unavailable_theme">No disponible: incompatibilidad del hook del tema.</string>

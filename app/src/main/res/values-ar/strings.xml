@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">حماية نصوص الحافظة تعمل داخل الكيبورد فقط: التطبيقات الأخرى تقرأ الحافظة بنفسها، فلا يمسكها هذا الحجب</string>
     <string name="status_note_incognito_voice">تعطيل التعلّم الشخصي يوقف الكتابة بالصوت في Gboard (أيقونة الميكروفون مشطوبة). استخدم ملفات تعريف لكل تطبيق للتطبيقات الحساسة فقط</string>
+    <string name="status_note_clip_size">في هذا الإصدار من Gboard قد تقف قائمة النسخ الحديثة عند 5 نسخ</string>
+    <string name="status_note_clip_days">في هذا الإصدار من Gboard قد تُحذف النسخ غير المثبتة بعد ساعة تقريباً</string>
     <string name="status_missing_prefix">مفقودة: </string>
     <string name="status_title">حالة الميزات على هذا الإصدار</string>
     <string name="status_summary">يعرض ما يعمل وما لا يعمل (%d) — اضغط لعرض القائمة.</string>
@@ -14,7 +16,7 @@
     <string name="state_nohook">معطلة بسبب عدم توافق الدالة</string>
     <string name="supported_title">الإصدارات المدعومة</string>
     <string name="supported_summary">مُختبَرة ومُدقَّقة على %s.</string>
-    <string name="supported_body">الإصدارات التي قيس عليها هذا البناء:\n\n%s\n\nأي إصدار آخر يشتغل بالمسح الآني فقط، وقد تبقى بعض الميزات ظاهرة رغم تعطّلها. السبب المجهول يظهر كتحذير في أعلى الصفحة.</string>
+    <string name="supported_body">الإصدارات التي قيس عليها هذا البناء:\n\n%s\n\nأي إصدار آخر يشتغل بالمسح الآني فقط، وقد تبقى بعض الميزات ظاهرة رغم تعطّلها.</string>
     <string name="update_title">فحص التحديثات</string>
     <string name="update_summary_unknown">لم يُفحص بعد — اضغط للفحص.</string>
     <string name="update_new">يتوفر إصدار أحدث: %s. اضغط لفتح صفحة الإصدارات.</string>
@@ -35,7 +37,7 @@
     <string name="enable_access_point_title">إعادة تصميم قائمة الميزات</string>
     <string name="enable_access_point_summary">استخدام التصميم الأحدث لقائمة الميزات في شريط الأدوات</string>
     <string name="service_inactive_title">خدمة Xposed غير متصلة</string>
-    <string name="service_inactive_summary">فعّل KeyFlux في مدير LSPosed لتصل الإعدادات تلقائياً إلى Gboard. التغييرات تُحفظ محلياً الآن.</string>
+    <string name="service_inactive_summary">فعّل KeyFlux في مدير LSPosed لتصل الإعدادات تلقائياً إلى Gboard. وحتى ذلك الحين تبقى الإعدادات مقفلة.</string>
     <string name="status_gboard_inactive">Gboard غير نشط حالياً — الإعدادات محفوظة وستُطبَّق تلقائياً عند فتح الكيبورد.</string>
     <string name="hot_reload_title">إعادة تحميل فورية (Hot Reload)</string>
     <string name="hot_reload_summary">إعادة تحميل KeyFlux داخل Gboard دون إيقاف إجباري</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">مطبخ الإيموجي الاستباقي</string>
     <string name="enable_proactive_emoji_summary">اقتراحات تفاعلية ومتحركة لدمج الإيموجيات أثناء الكتابة</string>
     <string name="enable_tflite_engine_title">محرك الذكاء الاصطناعي TFLite</string>
-    <string name="enable_tflite_engine_summary">تشغيل محرك الشبكات العصبية محلياً لتوقع كلمات وإيموجي بدقة فائقة</string>
+    <string name="enable_tflite_engine_summary">يُبقي توقّع الكلمات والإيموجي على الجهاز مفعّلاً. هو مفعّل افتراضياً في Gboard، فلا يفيد هذا المفتاح إلا إذا أوقفته Google لديك</string>
     <string name="enable_fast_access_title">شريط الوصول السريع الجديد</string>
-    <string name="enable_fast_access_summary">تفعيل شريط الوصول السريع وخيارات التصميم الحديثة (Google Sans)</string>
+    <string name="enable_fast_access_summary">يُبقي شريط الوصول السريع مفعّلاً. هو مفعّل افتراضياً في Gboard، فلا يفيد هذا المفتاح إلا إذا أوقفته Google لديك</string>
     <string name="feature_unavailable_clipboard">غير متوفرة بسبب عدم توافق دالّة الحافظة.</string>
     <string name="feature_unavailable_flags">غير متوفرة بسبب عدم توافق دالّة النظام.</string>
     <string name="feature_unavailable_theme">غير متوفرة بسبب عدم توافق دالّة المظهر.</string>

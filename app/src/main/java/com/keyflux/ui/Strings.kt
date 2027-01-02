@@ -12,6 +12,8 @@ internal object Strings {
         "settings_header_main_title" to R.string.settings_header_main_title,
         "status_note_keyboard_only" to R.string.status_note_keyboard_only,
         "status_note_incognito_voice" to R.string.status_note_incognito_voice,
+        "status_note_clip_size" to R.string.status_note_clip_size,
+        "status_note_clip_days" to R.string.status_note_clip_days,
         "status_missing_prefix" to R.string.status_missing_prefix,
         "status_title" to R.string.status_title,
         "status_summary" to R.string.status_summary,

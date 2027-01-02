@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">Pano koruması yalnızca bu klavye içinde geçerlidir: diğer uygulamalar panoyu kendileri okur</string>
     <string name="status_note_incognito_voice">Kişisel öğrenmeyi devre dışı bırakmak Gboard sesli yazmayı da kapatır. Hassas uygulamalar için Uygulama başına profilleri kullanın</string>
+    <string name="status_note_clip_size">Bu Gboard sürümünde son kopyalar listesi 5 öğede kalabilir</string>
+    <string name="status_note_clip_days">Bu Gboard sürümünde sabitlenmemiş öğeler yine de yaklaşık bir saat sonra silinebilir</string>
     <string name="status_missing_prefix">eksik: </string>
     <string name="status_title">Bu sürümdeki özellik durumu</string>
     <string name="status_summary">Neyin çalışıp neyin çalışmadığını gösterir (%d) — listeyi açmak için dokunun.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">Proaktif Emoji Mutfağı</string>
     <string name="enable_proactive_emoji_summary">Yazarken etkileşimli ve animasyonlu emoji önerileri</string>
     <string name="enable_tflite_engine_title">TFLite Yapay Zeka Motoru</string>
-    <string name="enable_tflite_engine_summary">Hassas sonraki kelime ve emoji tahmini için yerel sinir ağı çalıştır</string>
+    <string name="enable_tflite_engine_summary">Cihazdaki kelime ve emoji tahminini açık tutar. Gboard\'da zaten varsayılan olarak açıktır, bu yüzden yalnızca Google sizde kapattıysa işe yarar</string>
     <string name="enable_fast_access_title">Yeni Hızlı Erişim Çubuğu</string>
-    <string name="enable_fast_access_summary">Yeni hızlı erişim araç çubuğunu ve Google Sans tasarımını etkinleştir</string>
+    <string name="enable_fast_access_summary">Hızlı erişim araç çubuğunu açık tutar. Gboard\'da zaten varsayılan olarak açıktır, bu yüzden yalnızca Google sizde kapattıysa işe yarar</string>
     <string name="feature_unavailable_clipboard">Kullanılamıyor: Pano kancası uyumsuzluğu.</string>
     <string name="feature_unavailable_flags">Kullanılamıyor: Sistem bayrakları kancası uyumsuzluğu.</string>
     <string name="feature_unavailable_theme">Kullanılamıyor: Tema kancası uyumsuzluğu.</string>

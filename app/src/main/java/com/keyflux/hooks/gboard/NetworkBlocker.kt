@@ -1,6 +1,7 @@
 package com.keyflux.hooks.gboard
 
 import com.keyflux.PluginEntry
+import com.keyflux.util.HookHealthTracker.DiscoverySource
 import com.keyflux.util.Reflect
 import io.github.libxposed.api.XposedInterface
 import org.luckypray.dexkit.DexKitBridge
@@ -210,7 +211,9 @@ object NetworkBlocker {
                         val engine = chain.proceed()
                         if (engine != null) {
                             try {
-                                hookEngineHierarchy(plugin, engine.javaClass)
+                                if (hookEngineHierarchy(plugin, engine.javaClass) > 0) {
+                                    plugin.health.markInstalled("Cronet", DiscoverySource.API, engine.javaClass.name)
+                                }
                             } catch (t: Throwable) {
                                 plugin.log("cronet runtime hook failed: ${t.message}")
                             }
@@ -239,6 +242,22 @@ object NetworkBlocker {
         }
         if (classes.isNotEmpty()) log("cronet engines found: ${classes.size}")
         return classes
+    }
+
+    // Hooks what a search found and reports whether Cronet is covered. An empty or
+    // outdated search is no failure once a builder hook has covered the engine.
+    internal fun hookFoundEngines(
+        plugin: PluginEntry,
+        classLoader: ClassLoader,
+        classNames: Set<String>,
+        source: DiscoverySource
+    ) {
+        val detail = classNames.joinToString(",")
+        when {
+            hookCronet(plugin, classLoader, classNames) -> plugin.health.markInstalled("Cronet", source, detail)
+            classNames.isEmpty() -> plugin.health.markMissing("Cronet", source)
+            else -> plugin.health.markFailed("Cronet", source, detail)
+        }
     }
 
     // True when Cronet is covered, including engines a builder hook got to first.

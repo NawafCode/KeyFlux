@@ -53,6 +53,28 @@ class ClipboardQueryRewriteTests {
         assertEquals("timestamp asc limit 5", r.sortOrder)
     }
 
+    // Selections as Gboard builds them: 18.8 by comparing item_type, lite by
+    // binding the wanted type and its mask.
+    @Test
+    fun `clipboard size limits recent copies and never the pinned ones`() {
+        val order = "timestamp DESC limit 100"
+        val recent = rewrite("(item_type & 1) = 0 AND (item_type & 2) = 0 AND timestamp >= ?", arrayOf("7"), order)
+        assertEquals("timestamp DESC limit 10", recent.sortOrder)
+        assertEquals(order, rewrite("(item_type & 1) != 0", null, order).sortOrder)
+
+        val byType = "((item_type | ?) - (item_type & ?)) & ? = 0"
+        val recentLite = rewrite("$byType and timestamp >= ?", arrayOf("0", "0", "3", "7"), order)
+        assertEquals("timestamp DESC limit 10", recentLite.sortOrder)
+        assertEquals(listOf("0", "0", "3", (now - threeDays).toString()), recentLite.selectionArgs!!.toList())
+        assertEquals(order, rewrite(byType, arrayOf("1", "1", "1"), order).sortOrder)
+    }
+
+    @Test
+    fun `a size above Gboard's pinned limit raises it`() {
+        val r = rewrite("(item_type & 1) != 0", null, "timestamp DESC limit 100", clipSize = 250)
+        assertEquals("timestamp DESC limit 250", r.sortOrder)
+    }
+
     @Test
     fun `forever mode sets timestamp to 0`() {
         val r = rewrite("timestamp >= ?", arrayOf("12345"), null, clipTimeMillis = -1L)

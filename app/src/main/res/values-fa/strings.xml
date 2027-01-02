@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">محافظت حافظه موقت فقط درون همین صفحه‌کلید عمل می‌کند؛ برنامه‌های دیگر مستقیماً حافظه موقت را می‌خوانند</string>
     <string name="status_note_incognito_voice">غیرفعال‌سازی یادگیری شخصی، تایپ صوتی را در Gboard از کار می‌اندازد. برای برنامه‌های حساس از پروفایل‌های هر برنامه استفاده کنید</string>
+    <string name="status_note_clip_size">در این نسخه از Gboard فهرست موارد اخیر ممکن است به 5 مورد محدود بماند</string>
+    <string name="status_note_clip_days">در این نسخه از Gboard موارد سنجاق‌نشده ممکن است پس از حدود یک ساعت حذف شوند</string>
     <string name="status_missing_prefix">موجود نیست: </string>
     <string name="status_title">وضعیت ویژگی‌ها در این نسخه</string>
     <string name="status_summary">نمایش موارد فعال و غیرفعال (%d) — برای مشاهده لمس کنید.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">آشپزخانه ایموجی فعال</string>
     <string name="enable_proactive_emoji_summary">پیشنهادات تعاملی و انیمیشنی ترکیب ایموجی هنگام تایپ</string>
     <string name="enable_tflite_engine_title">موتور هوش مصنوعی TFLite</string>
-    <string name="enable_tflite_engine_summary">اجرای شبکه عصبی محلی برای پیش‌بینی دقیق واژه و ایموجی</string>
+    <string name="enable_tflite_engine_summary">پیش‌بینی واژه و ایموجی روی دستگاه را روشن نگه می‌دارد. در Gboard به‌طور پیش‌فرض روشن است، پس فقط وقتی مفید است که Google آن را برای شما خاموش کرده باشد</string>
     <string name="enable_fast_access_title">نوار دسترسی سریع جدید</string>
-    <string name="enable_fast_access_summary">فعال‌سازی نوار دسترسی سریع و طراحی مدرن (Google Sans)</string>
+    <string name="enable_fast_access_summary">نوار دسترسی سریع را روشن نگه می‌دارد. در Gboard به‌طور پیش‌فرض روشن است، پس فقط وقتی مفید است که Google آن را برای شما خاموش کرده باشد</string>
     <string name="feature_unavailable_clipboard">در دسترس نیست: ناسازگاری قلاب حافظه موقت.</string>
     <string name="feature_unavailable_flags">در دسترس نیست: ناسازگاری قلاب پرچم‌های سیستم.</string>
     <string name="feature_unavailable_theme">در دسترس نیست: ناسازگاری قلاب تم.</string>

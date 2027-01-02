@@ -75,6 +75,32 @@ class UndoStack(maxSize: Int = 50) {
         }
     }
 
+    // Gboard commits a typed word one key at a time. Joins those keys into one
+    // step, so an undo takes back the word and not just its last letter. [before]
+    // is the text in front of the trigger: keys typed elsewhere, before the cursor
+    // moved or the app emptied the field, are not part of the word.
+    @Synchronized
+    fun joinTypedWord(before: String) {
+        var word = ""
+        var keys = 0
+        for (action in undo.descendingIterator()) {
+            val typed = (action as? Action.Commit)?.text ?: break
+            // Only the newest key can carry the space that was folded into it.
+            if (!isWordKey(if (keys == 0) typed.removeSuffix(" ") else typed)) break
+            if (!before.endsWith(typed + word)) {
+                // Mid-word there is no telling which of these keys were typed here.
+                val start = before.length - word.length
+                if (start > 0 && !before[start - 1].isWhitespace()) return
+                break
+            }
+            word = typed + word
+            keys++
+        }
+        if (keys < 2) return
+        repeat(keys) { undo.removeLast() }
+        undo.addLast(Action.Commit(word))
+    }
+
     @Synchronized
     fun peekUndo(): Action? = undo.peekLast()
 
@@ -140,6 +166,22 @@ class UndoStack(maxSize: Int = 50) {
     companion object {
         // bigger than this is a paste, not typing
         const val MAX_COMMIT = 500
+
+        // No spaces between words here, so a run of keys can be a whole sentence.
+        private val UNSPACED_SCRIPTS = setOf(
+            Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA,
+            Character.UnicodeScript.THAI, Character.UnicodeScript.LAO, Character.UnicodeScript.KHMER,
+            Character.UnicodeScript.MYANMAR
+        )
+
+        // A single key press that builds a word. An emoji is a step of its own.
+        private fun isWordKey(text: String): Boolean {
+            if (text.isEmpty()) return false
+            val key = text.codePointAt(0)
+            return Character.charCount(key) == text.length && !Character.isWhitespace(key) &&
+                Character.getType(key) != Character.OTHER_SYMBOL.toInt() &&
+                Character.UnicodeScript.of(key) !in UNSPACED_SCRIPTS
+        }
 
         private fun isTriggerPrefix(text: String): Boolean {
             if (text.isEmpty() || text[0] != MacroEngine.DEFAULT_PREFIX) return false

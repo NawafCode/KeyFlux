@@ -5,11 +5,12 @@ package com.keyflux.config
 // does nothing. The catalog keeps the full set, this table says what a build
 // still has, and the UI disables the rest.
 //
-// Only builds that were actually scanned belong here. An unknown version uses
-// the newest profile plus a dex scan, never a made-up list.
+// Only builds that were actually scanned belong here. An unknown version has no
+// profile and relies on the dex scan alone.
 internal object VersionCatalog {
 
-    // 18.6.8.1002251336 (176072046) and 18.6.10.1002251336 (176072158).
+    // 18.6.8.1002251336 (176072046), 18.6.9.1002251336 (176072102) and
+    // 18.6.10.1002251336 (176072158).
     private val absentIn186: Set<String> = setOf(
         "writing_tools_v2_enable_smart_reply_panel"
     )
@@ -49,6 +50,7 @@ internal object VersionCatalog {
     // names, so a new build only needs its scanned absent-flag profile added.
     val known: Map<Long, Profile> = listOf(
         Profile(176072046L, "18.6.8.1002251336", "release", absentIn186),
+        Profile(176072102L, "18.6.9.1002251336", "release", absentIn186),
         Profile(176072158L, "18.6.10.1002251336", "release", absentIn186),
         Profile(176125038L, "18.8.3.1022711984", "release", absentIn188),
         Profile(176125094L, "18.8.4.1022711984", "release", absentIn188),

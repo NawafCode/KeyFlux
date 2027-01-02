@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">Der Zwischenablage-Schutz gilt nur innerhalb dieser Tastatur: andere Apps lesen die Zwischenablage selbst aus</string>
     <string name="status_note_incognito_voice">Das Deaktivieren des personalisierten Lernens schaltet auch die Spracheingabe in Gboard ab. Nutze Profile pro App für sensible Apps</string>
+    <string name="status_note_clip_size">In dieser Gboard-Version kann die Liste der letzten Einträge bei 5 enden</string>
+    <string name="status_note_clip_days">In dieser Gboard-Version können nicht angepinnte Einträge weiterhin nach etwa einer Stunde gelöscht werden</string>
     <string name="status_missing_prefix">fehlt: </string>
     <string name="status_title">Funktionsstatus dieser Version</string>
     <string name="status_summary">Zeigt, was funktioniert und was nicht (%d) — tippen zum Öffnen.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">Proaktive Emoji-Küche</string>
     <string name="enable_proactive_emoji_summary">Interaktive und animierte Emoji-Vorschläge beim Tippen</string>
     <string name="enable_tflite_engine_title">TFLite-KI-Engine</string>
-    <string name="enable_tflite_engine_summary">Lokales neuronales Netz für präzise Wort- und Emoji-Vorhersage ausführen</string>
+    <string name="enable_tflite_engine_summary">Hält die Wort- und Emoji-Vorhersage auf dem Gerät aktiv. In Gboard ist sie bereits standardmäßig an, das hilft also nur, wenn Google sie bei dir abgeschaltet hat</string>
     <string name="enable_fast_access_title">Neue Schnellzugriffsleiste</string>
-    <string name="enable_fast_access_summary">Neue Schnellzugriffsleiste und Google Sans-Design aktivieren</string>
+    <string name="enable_fast_access_summary">Hält die Schnellzugriffsleiste aktiv. In Gboard ist sie bereits standardmäßig an, das hilft also nur, wenn Google sie bei dir abgeschaltet hat</string>
     <string name="feature_unavailable_clipboard">Nicht verfügbar: Zwischenablage-Hook-Inkompatibilität.</string>
     <string name="feature_unavailable_flags">Nicht verfügbar: System-Flags-Hook-Inkompatibilität.</string>
     <string name="feature_unavailable_theme">Nicht verfügbar: Theme-Hook-Inkompatibilität.</string>

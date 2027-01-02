@@ -18,15 +18,22 @@ import org.luckypray.dexkit.wrap.DexMethod
 // discovery caching, and the single background DexKit pass.
 internal class GboardHookCoordinator(private val plugin: PluginEntry) {
 
-    private companion object {
+    companion object {
         const val SP_KEY_MODULE_VERSION = "SP_KEY_MODULE_VERSION"
         const val SP_KEY_CACHE_SCHEMA = "SP_KEY_CACHE_SCHEMA"
-        const val CACHE_SCHEMA = 5
+        const val CACHE_SCHEMA = 6
         const val SP_KEY_CLIP_PROVIDER = "SP_KEY_CLIP_PROVIDER"
         const val SP_KEY_CLIP_RETENTION = "SP_KEY_CLIP_RETENTION"
         const val SP_KEY_CLIP_TRIM = "SP_KEY_CLIP_TRIM"
         const val SP_KEY_TELEMETRY_METHODS = "SP_KEY_TELEMETRY_METHODS"
         const val SP_KEY_CRONET_CLASSES = "SP_KEY_CRONET_CLASSES"
+
+        // Searches stored as empty when they find nothing, so that they do not
+        // run again on every start.
+        val SEARCH_KEYS = listOf(
+            SP_KEY_CLIP_PROVIDER, SP_KEY_CLIP_RETENTION, SP_KEY_CLIP_TRIM,
+            SP_KEY_TELEMETRY_METHODS, SP_KEY_CRONET_CLASSES
+        )
     }
 
     fun installCoreHooks(classLoader: ClassLoader) {
@@ -113,6 +120,9 @@ internal class GboardHookCoordinator(private val plugin: PluginEntry) {
         plugin.logAlways("Gboard $versionName ($code), profile ${VersionCatalog.profileName(code)}")
 
         try {
+            // Gboard's own clipboard limits apply until each hook is in place;
+            // tryHook clears its tag then.
+            plugin.failedHooks.addAll(ClipboardListHooks.hookTags)
             plugin.prefs.loadPreferences(context)
             // Posted: inside attach() the context still has no outer Application,
             // and a receiver registered that early can never be unregistered.
@@ -148,9 +158,16 @@ internal class GboardHookCoordinator(private val plugin: PluginEntry) {
                 plugin.unavailableFlags = emptySet()
                 plugin.logAlways("cache from another build dropped")
             } else if (!flagCacheValid) {
-                sp.edit().remove(PluginEntry.SP_KEY_FLAG_MISSING).apply()
+                val editor = sp.edit().remove(PluginEntry.SP_KEY_FLAG_MISSING)
+                // A newer KeyFlux may find what the previous one could not.
+                val cached = sp.all
+                for (key in SEARCH_KEYS) {
+                    val found = cached[key]
+                    if (found == "" || (found as? Set<*>)?.isEmpty() == true) editor.remove(key)
+                }
+                editor.apply()
                 plugin.unavailableFlags = emptySet()
-                plugin.logAlways("flag scan cache dropped after module update")
+                plugin.logAlways("flag scan and empty searches dropped after module update")
             }
 
             var readConfigHooked = false
@@ -244,13 +261,7 @@ internal class GboardHookCoordinator(private val plugin: PluginEntry) {
 
                 if (sp.contains(SP_KEY_CRONET_CLASSES)) {
                     val cachedCronet = sp.getStringSet(SP_KEY_CRONET_CLASSES, null)?.toSet() ?: emptySet()
-                    if (cachedCronet.isEmpty()) {
-                        plugin.health.markMissing("Cronet", DiscoverySource.CACHE, "empty cache")
-                    } else if (NetworkBlocker.hookCronet(plugin, classLoader, cachedCronet)) {
-                        plugin.health.markInstalled("Cronet", DiscoverySource.CACHE, cachedCronet.joinToString(","))
-                    } else {
-                        plugin.health.markFailed("Cronet", DiscoverySource.CACHE, cachedCronet.joinToString(","))
-                    }
+                    NetworkBlocker.hookFoundEngines(plugin, classLoader, cachedCronet, DiscoverySource.CACHE)
                     hasCronetCache = true
                 }
             }
@@ -370,13 +381,7 @@ internal class GboardHookCoordinator(private val plugin: PluginEntry) {
                     if (needCronet) {
                         val cronet = NetworkBlocker.discoverCronet(bridge) { plugin.log(it) }
                         editor.putStringSet(SP_KEY_CRONET_CLASSES, cronet)
-                        if (cronet.isEmpty()) {
-                            plugin.health.markMissing("Cronet", DiscoverySource.DEXKIT)
-                        } else if (NetworkBlocker.hookCronet(plugin, classLoader, cronet)) {
-                            plugin.health.markInstalled("Cronet", DiscoverySource.DEXKIT, cronet.joinToString(","))
-                        } else {
-                            plugin.health.markFailed("Cronet", DiscoverySource.DEXKIT, cronet.joinToString(","))
-                        }
+                        NetworkBlocker.hookFoundEngines(plugin, classLoader, cronet, DiscoverySource.DEXKIT)
                     }
 
                     // Write version stamps only after every stage finishes so a

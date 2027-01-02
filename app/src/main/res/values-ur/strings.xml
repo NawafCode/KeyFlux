@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">کلپ بورڈ تحفظ صرف اسی کی بورڈ کے اندر کام کرتا ہے؛ دوسری ایپس کلپ بورڈ کو خود پڑھتی ہیں</string>
     <string name="status_note_incognito_voice">ذاتی سیکھنے کو غیر فعال کرنے سے Gboard میں صوتی ٹائپنگ بند ہو جاتی ہے۔ حساس ایپس کے لیے فی ایپ پروفائلز استعمال کریں</string>
+    <string name="status_note_clip_size">Gboard کے اس ورژن میں حالیہ فہرست 5 کاپیوں پر رک سکتی ہے</string>
+    <string name="status_note_clip_days">Gboard کے اس ورژن میں پن نہ کی گئی کاپیاں تقریباً ایک گھنٹے بعد حذف ہو سکتی ہیں</string>
     <string name="status_missing_prefix">غائب: </string>
     <string name="status_title">اس ورژن میں خصوصیات کی حیثیت</string>
     <string name="status_summary">دیکھیں کیا کام کر رہا ہے اور کیا نہیں (%d) — فہرست کھولنے کے لیے ٹیپ کریں۔</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">فعال ایموجی کچن</string>
     <string name="enable_proactive_emoji_summary">ٹائپنگ کے دوران انٹرایکٹو اور اینیمیٹڈ ایموجی تجاویز</string>
     <string name="enable_tflite_engine_title">TFLite AI انجن</string>
-    <string name="enable_tflite_engine_summary">درست اگلے لفظ اور ایموجی کی پیشگوئی کے لیے مقامی نیورل نیٹ ورک چلائیں</string>
+    <string name="enable_tflite_engine_summary">ڈیوائس پر لفظ اور ایموجی کی پیشگوئی آن رکھتا ہے۔ یہ Gboard میں پہلے سے آن ہے، اس لیے یہ صرف تب مفید ہے جب Google نے اسے آپ کے لیے بند کر دیا ہو</string>
     <string name="enable_fast_access_title">نیا فوری رسائی بار</string>
-    <string name="enable_fast_access_summary">نیا فوری رسائی ٹول بار اور Google Sans ڈیزائن فعال کریں</string>
+    <string name="enable_fast_access_summary">فوری رسائی ٹول بار آن رکھتا ہے۔ یہ Gboard میں پہلے سے آن ہے، اس لیے یہ صرف تب مفید ہے جب Google نے اسے آپ کے لیے بند کر دیا ہو</string>
     <string name="feature_unavailable_clipboard">دستیاب نہیں: کلپ بورڈ ہک غیر مطابقت۔</string>
     <string name="feature_unavailable_flags">دستیاب نہیں: سسٹم فلیگز ہک غیر مطابقت۔</string>
     <string name="feature_unavailable_theme">دستیاب نہیں: تھیم ہک غیر مطابقت۔</string>

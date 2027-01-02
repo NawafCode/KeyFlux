@@ -56,7 +56,7 @@ Compatibility varies by Android version, ROM, keyboard version, and hook framewo
 | Hook frameworks | libxposed API 102 required ([Vector](https://github.com/JingMatrix/Vector) 2.2+ or any API 102 framework with `XposedService` remote preferences & `autoHotReload`) |
 | Architecture | `arm64-v8a`, `armeabi-v7a` |
 | Android versions | 8.0 (API 26) and newer |
-| Gboard versions | Measured on `18.6.8.1002251336`, `18.6.10.1002251336`, `18.8.3.1022711984`, and `18.8.4.1022711984` (release and lite); other versions run on live DexKit scanning and disable missing toggles instead of crashing |
+| Gboard versions | Measured on `18.6.8.1002251336`, `18.6.9.1002251336`, `18.6.10.1002251336`, `18.8.3.1022711984`, and `18.8.4.1022711984` (release and lite); other versions run on live DexKit scanning and disable missing toggles instead of crashing |
 
 * Some Gboard flags are controlled remotely by Google and may not activate even when forced locally.
 * On Samsung ROMs running Gboard, Samsung clipboard reads (`SemClipboardManager`) are hooked alongside the AOSP manager; other OEM clipboard forks are not covered.

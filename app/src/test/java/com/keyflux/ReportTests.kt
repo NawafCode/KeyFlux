@@ -97,7 +97,7 @@ class ReportTests {
     @Test
     fun `supported versions lists the measured builds`() {
         val known = VersionCatalog.known.values.sortedByDescending { it.versionCode }
-        assertEquals(5, known.size)
+        assertEquals(6, known.size)
         assertEquals("18.8.4.1022711984", known[0].versionName)
         assertEquals("lite_release", known[0].kind)
         assertEquals("18.8.4.1022711984", known[1].versionName)
@@ -106,8 +106,10 @@ class ReportTests {
         assertEquals("release", known[2].kind)
         assertEquals("18.6.10.1002251336", known[3].versionName)
         assertEquals("release", known[3].kind)
-        assertEquals("18.6.8.1002251336", known[4].versionName)
+        assertEquals("18.6.9.1002251336", known[4].versionName)
         assertEquals("release", known[4].kind)
+        assertEquals("18.6.8.1002251336", known[5].versionName)
+        assertEquals("release", known[5].kind)
     }
 
     @Test
@@ -121,6 +123,27 @@ class ReportTests {
             mapOf("keyflux_enable_date_macro" to false), noHooks, emptySet(), 176125038L
         ) { it }
         assertEquals(FeatureStatus.State.OFF, disabled.first { it.toggle == "keyflux_enable_date_macro" }.state)
+    }
+
+    @Test
+    fun `clipboard rows are partial while a limit of Gboard still applies`() {
+        fun rows(size: Int, vararg failed: String) =
+            FeatureStatus.items(mapOf("keyflux_clip_size" to size), failed.toSet(), emptySet(), 176125098L) { it }
+                .filter { it.toggle == "keyflux_clip_size" || it.toggle == "keyflux_clip_days" }
+                .associate { it.toggle.removePrefix("keyflux_clip_") to (it.state to it.caveat) }
+
+        val works = FeatureStatus.State.ON to null
+        for (hook in listOf("ClipboardListLoader", "ClipboardAdapterTrim")) {
+            val capped = rows(10, hook)
+            assertEquals(hook, FeatureStatus.State.PARTIAL to "status_note_clip_size", capped["size"])
+            assertEquals(hook, works, capped["days"])
+            // Gboard shows five copies on its own, so a size up to five is honoured.
+            assertEquals(hook, works, rows(5, hook)["size"])
+        }
+        val cleaned = rows(10, "ClipboardRetentionLimit")
+        assertEquals(FeatureStatus.State.PARTIAL to "status_note_clip_days", cleaned["days"])
+        assertEquals(works, cleaned["size"])
+        assertTrue("status_note_clip_size" in Strings.keys && "status_note_clip_days" in Strings.keys)
     }
 
     @Test

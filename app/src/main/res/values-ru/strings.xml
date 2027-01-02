@@ -3,6 +3,8 @@
     <string name="settings_header_main_title">KeyFlux</string>
     <string name="status_note_keyboard_only">Защита буфера обмена действует только внутри этой клавиатуры: другие приложения читают буфер напрямую</string>
     <string name="status_note_incognito_voice">Отключение персонализированного обучения также отключает голосовой ввод в Gboard. Для важных приложений используйте профили по приложениям</string>
+    <string name="status_note_clip_size">В этой версии Gboard список недавних может ограничиваться 5 записями</string>
+    <string name="status_note_clip_days">В этой версии Gboard незакреплённые записи всё ещё могут удаляться примерно через час</string>
     <string name="status_missing_prefix">отсутствуют: </string>
     <string name="status_title">Статус функций в этой сборке</string>
     <string name="status_summary">Показывает, что работает, а что нет (%d) — нажмите для просмотра.</string>
@@ -74,9 +76,9 @@
     <string name="enable_proactive_emoji_title">Проактивная кухня эмодзи</string>
     <string name="enable_proactive_emoji_summary">Интерактивные и анимированные подсказки эмодзи при вводе</string>
     <string name="enable_tflite_engine_title">ИИ-движок TFLite</string>
-    <string name="enable_tflite_engine_summary">Запустить локальную нейросеть для точного предсказания слов и эмодзи</string>
+    <string name="enable_tflite_engine_summary">Держит включённым предсказание слов и эмодзи на устройстве. В Gboard оно включено по умолчанию, поэтому это полезно, только если оно отключено у вас на стороне Google</string>
     <string name="enable_fast_access_title">Новая панель быстрого доступа</string>
-    <string name="enable_fast_access_summary">Включить новую панель быстрого доступа и дизайн Google Sans</string>
+    <string name="enable_fast_access_summary">Держит включённой панель быстрого доступа. В Gboard она включена по умолчанию, поэтому это полезно, только если она отключена у вас на стороне Google</string>
     <string name="feature_unavailable_clipboard">Недоступно: несовместимость хука буфера обмена.</string>
     <string name="feature_unavailable_flags">Недоступно: несовместимость хука системных флагов.</string>
     <string name="feature_unavailable_theme">Недоступно: несовместимость хука темы.</string>
